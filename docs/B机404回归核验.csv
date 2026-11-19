@@ -1,0 +1,23 @@
+﻿原公开号,Google检得号或候选号,结果,HTTP,原因,取得方式,公开日期一致,申请日期一致,来源,PDF补取结果
+KR1020160083794A,KR20160083794A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR20160083794A/en,
+KR1019990066626A,KR19990066626A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR19990066626A/en,
+KR1019930022574A,KR930022574A,no_description,200,description_placeholder,,True,True,https://patents.google.com/patent/KR930022574A/en,
+KR2019990037528U,KR19990037528U,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR19990037528U/en,
+KR1019980012586A,KR980012586A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR980012586A/en,
+KR1019970005946B1,KR970005946B1,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR970005946B1/en,
+KR100142472B1,KR0142472B1,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR0142472B1/en,
+KR200128257Y1,KR0128257Y1,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR0128257Y1/en,
+KR100226787B1,KR100226787B1,complete,200,,google_patents_pdf_text,True,True,https://patentimages.storage.googleapis.com/cb/74/f2/7a4d1aedf8d32a/KR100226787B1.pdf,
+KR200150274Y1,KR200150274Y1,complete,200,,google_patents_pdf_text,True,True,https://patentimages.storage.googleapis.com/8a/9f/95/661527c299969c/KR200150274Y1.pdf,
+KR1020240126725A,KR20240126725A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR20240126725A/en,
+KR1020250017139A,KR20250017139A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR20250017139A/en,
+KR1020260119182A,KR20260119182A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR20260119182A/en,
+KR103023240B1,,not_found,404,,,,,,
+KR103046313B1,,not_found,404,,,,,,
+KR1019990070022A,KR19990070022A,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR19990070022A/en,
+KR1019960039415A,KR960039415A,no_description,200,description_placeholder,,True,True,https://patents.google.com/patent/KR960039415A/en,ValueError: pdf_fulltext_omitted
+KR1019940010361A,KR940010361A,no_description,200,description_placeholder,,True,True,https://patents.google.com/patent/KR940010361A/en,ValueError: pdf_fulltext_omitted
+KR1019950026019A,KR950026019A,no_description,200,description_placeholder,,True,True,https://patents.google.com/patent/KR950026019A/en,ValueError: pdf_fulltext_omitted
+KR2019910013393U,KR910013393U,identity_mismatch,200,identity_filing_date_mismatch:1989-12-27 != 1986-11-27,,,,https://patents.google.com/patent/KR910013393U/en,
+KR2019920008259Y1,KR920008259Y1,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR920008259Y1/en,
+KR100172809B1,KR0172809B1,complete,200,,google_patents_http_keepalive,True,True,https://patents.google.com/patent/KR0172809B1/en,

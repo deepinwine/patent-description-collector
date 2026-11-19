@@ -12,6 +12,7 @@ def connect(path):
  CREATE INDEX IF NOT EXISTS attempts_publication ON attempts(publication);
  CREATE TABLE IF NOT EXISTS classifications(id INTEGER PRIMARY KEY,publication TEXT,taxonomy_version TEXT,level1 TEXT,level2 TEXT,level3 TEXT,evidence_document_id INTEGER,evidence_paragraph_ids_json TEXT,reason TEXT,review_status TEXT,created_at TEXT);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS identifier_resolutions(requested_publication TEXT,google_publication TEXT,source_sha256 TEXT,proof_json TEXT,PRIMARY KEY(requested_publication,google_publication,source_sha256));
  ''');return c
 
 def validate_document(d):
@@ -21,6 +22,8 @@ def validate_document(d):
 
 def save_document(c,d,path,method='google_patents_http_keepalive'):
  validate_document(d)
+ if d.get('identifier_resolution'):
+  proof=d['identifier_resolution'];c.execute('INSERT OR REPLACE INTO identifier_resolutions VALUES(?,?,?,?)',(d['publication'],proof['google_publication'],d['source_sha256'],json.dumps(proof,ensure_ascii=False)))
  if not c.execute('SELECT 1 FROM patents WHERE publication=?',(d['publication'],)).fetchone():raise ValueError('Publication missing from master')
  c.execute('INSERT OR IGNORE INTO documents(publication,language,source_url,source_file,source_sha256,description_sha256,description_text,paragraphs_json,retrieved_at,method) VALUES(?,?,?,?,?,?,?,?,?,?)',(d['publication'],d.get('language'),d['source_url'],str(path),d['source_sha256'],d['description_sha256'],d['description_text'],json.dumps(d['paragraphs'],ensure_ascii=False),d.get('retrieved_at',now()),method))
  c.execute("UPDATE patents SET status='complete' WHERE publication=?",(d['publication'],))
@@ -32,7 +35,11 @@ def export_jsonl(c,path):
   for pub,metadata,status in c.execute('SELECT publication,metadata_json,status FROM patents ORDER BY rowid'):
    docs=[]
    for row in c.execute('SELECT * FROM documents WHERE publication=?',(pub,)):
-    keys=[col[1] for col in c.execute('PRAGMA table_info(documents)')];d=dict(zip(keys,row));d['paragraphs']=json.loads(d.pop('paragraphs_json'));docs.append(d)
+    keys=[col[1] for col in c.execute('PRAGMA table_info(documents)')];d=dict(zip(keys,row));d['paragraphs']=json.loads(d.pop('paragraphs_json'))
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='identifier_resolutions'").fetchone():
+     proof=c.execute('SELECT proof_json FROM identifier_resolutions WHERE requested_publication=? AND source_sha256=?',(pub,d['source_sha256'])).fetchone()
+     if proof:d['identifier_resolution']=json.loads(proof[0])
+    docs.append(d)
    f.write(json.dumps({'publication':pub,'metadata':json.loads(metadata),'status':status,'documents':docs},ensure_ascii=False)+'\n')
  temp.replace(path)
 
@@ -60,7 +67,7 @@ def merge_databases(target,sources):
       d=dict(row);d['paragraphs']=json.loads(d.pop('paragraphs_json'));validate_document(d)
       existing=out.execute('SELECT id FROM documents WHERE publication=? AND description_sha256=?',(d['publication'],d['description_sha256'])).fetchone()
       raw=pathlib.Path(d['source_file']);raw=raw if raw.is_absolute() else path.parent/raw
-      destination='html/'+d['publication']+'.'+d['source_sha256']+'.html.gz';dest=target.parent/destination
+      kind='pdf' if 'pdf' in d['method'] else 'html';destination=kind+'/'+d['publication']+'.'+d['source_sha256']+'.'+kind+'.gz';dest=target.parent/destination
       if raw.exists():
        data=gzip.open(raw).read() if raw.suffix=='.gz' else raw.read_bytes()
        if hashlib.sha256(data).hexdigest()==d['source_sha256']:
@@ -71,6 +78,8 @@ def merge_databases(target,sources):
        else:report['raw_files_bad_hash']+=1;destination='unavailable:'+d['source_sha256']
       else:report['raw_files_missing']+=1;destination='unavailable:'+d['source_sha256']
       mapping[row['id']]=save_document(out,d,destination,d['method']);report['documents_added']+=int(not existing)
+     if src.execute("SELECT 1 FROM sqlite_master WHERE name='identifier_resolutions'").fetchone():
+      for row in src.execute('SELECT * FROM identifier_resolutions'):out.execute('INSERT OR IGNORE INTO identifier_resolutions VALUES(?,?,?,?)',tuple(row))
      for row in src.execute('SELECT * FROM classifications'):
       item=dict(row);item.pop('id');evidence=item['evidence_document_id']
       if evidence is not None:

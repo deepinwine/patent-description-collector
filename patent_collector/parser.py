@@ -15,6 +15,8 @@ def parse(raw,expected):
  if not sections: sections=tree.xpath('//div[@class="description"]')
  if not sections: raise ValueError('no_description')
  section=max(sections,key=lambda e:len(e.text_content()))
+ compact=''.join(section.text_content().split()).lower()
+ if '전문내용을수록하지않았' in compact or 'nofulltextwasincluded' in compact:raise ValueError('description_placeholder')
  lines=section.xpath('.//*[contains(concat(" ",normalize-space(@class)," ")," description-line ") or contains(concat(" ",normalize-space(@class)," ")," description-paragraph ")]')
  if not lines: lines=section.xpath('.//p')
  paragraphs=[]

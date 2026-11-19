@@ -18,6 +18,10 @@
 
 切换前原数据库已有少量后半正文，这些仍保留。B 机可能重新取得这少量记录，最终按“公开号＋正文 SHA-256”去重，不会丢弃原成果。两台都应使用各自的工作目录和数据库。
 
+## B 机大量 404 的修复
+
+请先阅读 [B 机编号修复与补抓步骤](docs/RECOVER_B.md)。v1.1.0 增加韩国编号、历史注册号和日本年号适配，日期核验，以及韩国公报 PDF 文字层补取。保持原数据库和任务清单不变，更新依赖后可先用 `--retry-failures` 补抓。
+
 ## 另一台电脑：运行 B 分片
 
 先在另一台电脑登录有权访问本私有仓库的 GitHub 账号，再克隆：
@@ -103,13 +107,14 @@ python -m patent_collector status --workspace work-B
 work-B/
   patents.sqlite3
   html/                    # 取得的原始网页，gzip 压缩
+  pdf/                     # 缺网页正文时取得的韩国公报 PDF
   progress.json
   failures.csv             # 本轮结束/暂停时生成
 ```
 
 SQLite 表兼容原项目：`patents` 原始字段及状态；`inputs` 来源行；`documents` 正文、段落、URL、语言和哈希；`attempts` 请求记录；`classifications` 分类及证据；`settings` 数据集及分片身份。
 
-说明书段落保留 `original_id`、`original_num`。`sequence` 仅是导出顺序，不冒充原公报段落编号。页面包含原文与翻译时，在段落中分列 `original_text` 和 `translated_text`；`description_text` 保留页面全部文字，`language` 是页面语言。图式、化学结构图和公式图片以原网页/原公报为准，程序未对这些图片做 OCR。
+说明书段落保留 `original_id`、`original_num`。`sequence` 仅是导出顺序，不冒充原公报段落编号。页面包含原文与翻译时，在段落中分列 `original_text` 和 `translated_text`；`description_text` 保留页面全部文字，`language` 是页面语言。图式、化学结构图和公式图片以原网页/原公报为准，程序未对这些图片做 OCR。PDF 补取文档以 source_page 标明实际页码，method 区分网页与 PDF 提取。
 
 `complete` 表示取得匹配公开号的说明书文字，不表示技术分类、相关性或法律状态已经复核。其他状态的具体原因查 `attempts`。
 

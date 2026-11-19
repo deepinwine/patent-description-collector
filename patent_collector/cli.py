@@ -1,6 +1,8 @@
 import argparse,contextlib,csv,gzip,hashlib,json,os,pathlib,sqlite3,time
 from . import store,tasks
 from .parser import parse
+from .identifiers import fetch_description
+from .pdf_text import fallback as pdf_fallback
 from .network import PersistentHTTP,retrieve,AccessLimited,NetworkFailure
 
 
@@ -58,6 +60,11 @@ def run(args):
  workspace,db=paths(args)
  if not db.exists():raise ValueError('Run init first, or pass --db for the existing database')
  path,manifest,master=dataset(args);publications=tasks.load_task(manifest,path.parent,args.task)
+ active_publications=publications
+ if args.publications_file:
+  selected=pathlib.Path(args.publications_file).read_text(encoding='utf-8').splitlines()
+  if not set(selected)<=set(publications):raise ValueError('Requested publication does not belong to this task')
+  active_publications=[p for p in publications if p in set(selected)]
  with process_lock(workspace):
   c=store.connect(db);transport=PersistentHTTP();adopt(c,manifest,master)
   c.executescript('CREATE TABLE IF NOT EXISTS task_members(task TEXT,position INTEGER,publication TEXT,PRIMARY KEY(task,publication)); CREATE INDEX IF NOT EXISTS task_member_pub ON task_members(publication);')
@@ -86,14 +93,17 @@ def run(args):
    while True:
     if stopped():emit('stopped');return False
     try:
-     result=retrieve(url,transport.request);code=result['http_status'];raw=result['body']
+     metadata=json.loads(c.execute('SELECT metadata_json FROM patents WHERE publication=?',(pub,)).fetchone()[0])
+     result=fetch_description(pub,metadata,transport.request);result=pdf_fallback(result,pub,workspace);code=result['http_status'];raw=result['body'];url=result['requested_url']
      if code!=200:outcome='not_found' if code==404 else 'http_error';detail=json.dumps(result['events'])
      else:
       name='html/'+pub+'.'+hashlib.sha256(raw).hexdigest()+'.html.gz';local=workspace/name;local.parent.mkdir(exist_ok=True)
       with gzip.open(local,'wb') as f:f.write(raw)
-      try:
-       d=parse(raw,pub);store.save_document(c,d,name);outcome='complete';detail=json.dumps({'events':result['events'],'characters':len(d['description_text']),'paragraphs':len(d['paragraphs'])});progress['newly_complete']+=1
-      except ValueError as e:outcome='no_description' if str(e) in ('no_description','description_too_short') else 'parse_error';detail=str(e)
+      d=result.get('document')
+      if d:
+       store.save_document(c,d,result.get('pdf_source_file',name),result.get('document_method','google_patents_http_keepalive'));outcome='complete';detail=json.dumps({'events':result['events'],'characters':len(d['description_text']),'paragraphs':len(d['paragraphs']),'identifier_resolution':result.get('identifier_resolution')},ensure_ascii=False);progress['newly_complete']+=1
+      else:
+       reason=result.get('error','no_description');outcome='no_description' if reason in ('no_description','description_too_short','description_placeholder') else 'identity_mismatch' if reason.startswith(('identity','publication_mismatch')) else 'parse_error';detail=json.dumps({'reason':reason,'events':result['events'],'identifier_resolution':result.get('identifier_resolution'),'pdf_url':result.get('pdf_url'),'pdf_error':result.get('pdf_error')},ensure_ascii=False)
      break
     except AccessLimited as e:
      c.execute('INSERT INTO attempts(publication,attempted_at,url,outcome,detail) VALUES(?,?,?,?,?)',(pub,store.now(),url,'blocked',str(e)));c.commit();access_pauses+=1;transport.close()
@@ -111,8 +121,9 @@ def run(args):
    emit('running');success=True
    for round_number in range(args.retry_rounds+1):
     pending=[]
-    for pub in publications:
+    for pub in active_publications:
      if c.execute('SELECT status FROM patents WHERE publication=?',(pub,)).fetchone()[0]=='complete':continue
+     if args.retry_failures and round_number==0 and not c.execute('SELECT 1 FROM attempts WHERE publication=?',(pub,)).fetchone():continue
      if round_number:
       last=c.execute('SELECT outcome FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',(pub,)).fetchone()
       if not last or last[0]!='network_error':continue
@@ -125,7 +136,7 @@ def run(args):
     emit('finished' if progress['task_remaining']==0 else 'finished_with_gaps')
    with (workspace/'failures.csv').open('w',encoding='utf-8-sig',newline='') as f:
     writer=csv.writer(f);writer.writerow(['publication','outcome','http_status','detail'])
-    for pub in publications:
+    for pub in active_publications:
      if c.execute('SELECT status FROM patents WHERE publication=?',(pub,)).fetchone()[0]!='complete':
       row=c.execute('SELECT outcome,http_status,detail FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',(pub,)).fetchone();writer.writerow([pub,*(row or ('not_attempted',None,''))])
    return 0 if progress['state'] in ('finished','finished_with_gaps','limit_reached') else 2
@@ -142,7 +153,7 @@ def main():
   if command=='init':p.add_argument('--sources',default='data/sources')
   if command=='export':p.add_argument('--output',required=True)
   if command=='run':
-   p.add_argument('--task',choices=['A','B'],required=True);p.add_argument('--delay',type=float,default=5);p.add_argument('--limit',type=int,default=0);p.add_argument('--retry-rounds',type=int,default=2);p.add_argument('--network-pause',type=int,default=300);p.add_argument('--max-network-pauses',type=int,default=12);p.add_argument('--access-pause',type=int,default=1800);p.add_argument('--max-access-pauses',type=int,default=3)
+   p.add_argument('--task',choices=['A','B'],required=True);p.add_argument('--delay',type=float,default=5);p.add_argument('--limit',type=int,default=0);p.add_argument('--retry-rounds',type=int,default=2);p.add_argument('--network-pause',type=int,default=300);p.add_argument('--max-network-pauses',type=int,default=12);p.add_argument('--access-pause',type=int,default=1800);p.add_argument('--max-access-pauses',type=int,default=3);p.add_argument('--publications-file');p.add_argument('--retry-failures',action='store_true')
  p=sub.add_parser('merge');p.add_argument('--target',required=True);p.add_argument('--inputs',nargs='+',required=True)
  args=parser.parse_args()
  if args.command=='prepare':print(json.dumps(tasks.prepare(args.sources,args.output),ensure_ascii=False,indent=2))

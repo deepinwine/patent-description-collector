@@ -1,0 +1,20 @@
+{
+  "tested": 22,
+  "outcomes": {
+    "complete": 15,
+    "no_description": 4,
+    "not_found": 2,
+    "identity_mismatch": 1
+  },
+  "methods": {
+    "google_patents_http_keepalive": 13,
+    "google_patents_pdf_text": 2
+  },
+  "verified_body_and_source_hashes": true,
+  "JP1983182375A": {
+    "google_publication": "JPS58182375A",
+    "characters": 12020,
+    "publication_date_match": true,
+    "filing_date_match": true
+  }
+}

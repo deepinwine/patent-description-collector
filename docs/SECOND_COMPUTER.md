@@ -1,3 +1,5 @@
+> 已有 B 机数据库且遇到大量 404：先看 [v1.1.0 修复与补抓说明](RECOVER_B.md)，不要重新初始化。
+
 # 交给另一台电脑的执行指令
 
 请使用 deepinwine/patent-description-collector 私有仓库，执行 B 分片。

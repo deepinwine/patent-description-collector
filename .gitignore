@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+work*/
+outputs/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.log
+*.pid
+*.lock
+.env
+.env.*
+html/
+STOP
+停止采集.flag

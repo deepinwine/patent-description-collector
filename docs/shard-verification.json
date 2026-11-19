@@ -1,0 +1,22 @@
+{
+  "total": 42024,
+  "A": 21012,
+  "B": 21012,
+  "overlap": 0,
+  "A_completed": 4259,
+  "B_previously_completed": 21,
+  "A_pending_first5": [
+    "KR102992517B1",
+    "US9632306B2",
+    "US7557337B2",
+    "US6819801B2",
+    "US8129079B2"
+  ],
+  "B_reverse_first5": [
+    "KR101695227B1",
+    "KR101351088B1",
+    "KR101627194B1",
+    "KR100739736B1",
+    "KR101391792B1"
+  ]
+}

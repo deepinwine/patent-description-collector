@@ -1,0 +1,149 @@
+# 专利说明书双机采集
+
+读取固定公开号清单，从 Google Patents 获取说明书文字，保存到各自独立的 SQLite 数据库，并可导出 JSONL。采集程序直接保存文本，无需把每件全文送入语言模型。适用 Python 3.10 及以上版本，兼容 Windows、macOS 和 Linux。
+
+## 本项目的数据与分工
+
+本仓库为私有仓库。`data/sources/` 保存 5 份原始 Excel；合计 42,024 行、42,024 个不同公开号。所有原始字段也合并在 `data/patent_master.jsonl.gz`，包括标题、申请人、日期、摘要、技术功效、权利要求和分类号，以及源文件名、行号。该文件是原始总表，不是已采集的说明书。
+
+| 文件 | 用途 |
+|---|---|
+| `data/patent_master.jsonl.gz` | 单文件全字段总表，按行解压读取 |
+| `data/master.csv` | 42,024 件公开号与来源行号的可检查索引 |
+| `data/manifest.json` | 数据集编号、源文件 SHA-256、两份任务的顺序和校验值 |
+| `data/tasks/A.txt` | 第 1—21,012 件，正序，本机负责 |
+| `data/tasks/B.txt` | 第 42,024—21,013 件，倒序，另一台负责 |
+
+两份任务各 21,012 件，交集为零，并集覆盖全部公开号。**保持仓库提供的任务文件和顺序，不要按机器上的文件时间重新排序，也不要自行重新切分。** 程序启动时检查清单哈希；修改任务会拒绝运行。
+
+切换前原数据库已有少量后半正文，这些仍保留。B 机可能重新取得这少量记录，最终按“公开号＋正文 SHA-256”去重，不会丢弃原成果。两台都应使用各自的工作目录和数据库。
+
+## 另一台电脑：运行 B 分片
+
+先在另一台电脑登录有权访问本私有仓库的 GitHub 账号，再克隆：
+
+```sh
+gh repo clone deepinwine/patent-description-collector
+cd patent-description-collector
+```
+
+也可以在 GitHub 页面下载并解压 ZIP，然后进入解压目录。
+
+macOS / Linux：
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Windows PowerShell：
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Windows 以下命令中的 `python` 可替换为 `.\.venv\Scripts\python.exe`，无需修改 PowerShell 执行策略。
+
+初始化全字段总表（只导入元数据，不进行网络请求）：
+
+```sh
+python -m patent_collector init --workspace work-B
+```
+
+先少量验证，再运行全部后半任务：
+
+```sh
+python -m patent_collector run --task B --workspace work-B --limit 5
+python -m patent_collector run --task B --workspace work-B
+```
+
+必须指定 `--task B`。程序只读取 B 清单，自动跳过该数据库中已经取得正文的公开号。后一次命令接着前一次的断点，不需重新初始化。
+
+无需智慧芽账号、Google 账号或 API 密钥。网络必须能正常访问 Google Patents。
+
+## A 机与已有数据库
+
+新工作目录使用：
+
+```sh
+python -m patent_collector init --workspace work-A
+python -m patent_collector run --task A --workspace work-A
+```
+
+已有本项目前身的数据库时，不要清空或重新下载，停止旧采集进程后指定原数据库：
+
+```sh
+python -m patent_collector run --task A --workspace /path/to/existing-work --db /path/to/existing-work/OCF专利全文.sqlite3
+```
+
+程序核对数据库公开号集合与当前总表一致后接续。所有已取得的正文、元数据、证据、分类和哈希记录保留。不要同时运行旧版采集器。
+
+## 查看进度、停止和恢复
+
+```sh
+python -m patent_collector status --workspace work-B
+```
+
+`work-B/progress.json` 每件更新，包含本分片完成数、剩余数、最新公开号、状态和时间。`all_database_complete` 是本数据库的总完成数，`task_complete` 才是当前分片完成数。进度文件是最后一次记录，意外退出后需结合更新时间和系统进程判断是否仍运行。
+
+- 正常停止：按 Ctrl+C，或在工作目录创建空文件 `STOP`。程序逐件提交事务。
+- 恢复：移走 `STOP`，重新执行相同的 `run --task B --workspace work-B` 命令。
+- 网络断开：单次请求最多重试 3 次，连续 5 件连接错误后等待；默认最多 12 轮网络暂停，超过则保留断点停止。
+- 403 / 429 / 503：暂停 30 分钟，再次受限则延长等待；第三次受限停止，不持续发送无效请求。
+- 404、无说明书、正文公开号不符：分别记录，不用摘要、权项或同族其他公报冒充。
+- 本轮结束还会有限补抓连接失败项。未完成项见 `failures.csv`；`finished_with_gaps` 表示任务已遍历但仍有缺口，不等于全文齐全。
+
+默认每件间隔 5 秒并复用 HTTPS 连接。两台网络条件不同，实际提速不一定正好翻倍。电脑休眠、断网会影响进度；关闭终端可能结束前台程序。需要长期后台运行时，使用操作系统常规进程管理工具，并保留日志。
+
+## 输出结构
+
+```text
+work-B/
+  patents.sqlite3
+  html/                    # 取得的原始网页，gzip 压缩
+  progress.json
+  failures.csv             # 本轮结束/暂停时生成
+```
+
+SQLite 表兼容原项目：`patents` 原始字段及状态；`inputs` 来源行；`documents` 正文、段落、URL、语言和哈希；`attempts` 请求记录；`classifications` 分类及证据；`settings` 数据集及分片身份。
+
+说明书段落保留 `original_id`、`original_num`。`sequence` 仅是导出顺序，不冒充原公报段落编号。页面包含原文与翻译时，在段落中分列 `original_text` 和 `translated_text`；`description_text` 保留页面全部文字，`language` 是页面语言。图式、化学结构图和公式图片以原网页/原公报为准，程序未对这些图片做 OCR。
+
+`complete` 表示取得匹配公开号的说明书文字，不表示技术分类、相关性或法律状态已经复核。其他状态的具体原因查 `attempts`。
+
+## 合并两台结果
+
+两台先停止采集，再完整复制各自工作目录，包含数据库、HTML 缓存和尚存的 `-wal` 文件。最好保持 SQLite 正常关闭，勿只复制正在写入的主文件，也不要让两台同时写网盘上的同一个数据库。
+
+在放有两个工作目录的电脑运行，指定一个**新的输出目录/数据库**：
+
+```sh
+python -m patent_collector merge --target merged/patents.sqlite3 --inputs work-A/patents.sqlite3 work-B/patents.sqlite3
+python -m patent_collector export --db merged/patents.sqlite3 --output merged/patents.jsonl
+```
+
+已有 A 机数据库可替换上面的 `work-A/patents.sqlite3` 路径。合并会核对相同 `dataset_id`、验证正文哈希、去重、复制可找到且哈希一致的 HTML，并重新映射分类证据的文档 ID。缺少原始 HTML 会明确统计，已保存的正文仍保留，不会伪造原文文件。
+
+合并后的 SQLite / JSONL 用于后续分类。更改分类口径时可以重读本地正文，无需重新抓取已保存的内容。数据库、正文和日志不通过 Git 提交；本仓库只托管代码、固定总表及任务清单。
+
+## 读取压缩总表
+
+```python
+import gzip, json
+with gzip.open('data/patent_master.jsonl.gz', 'rt', encoding='utf-8') as rows:
+    for line in rows:
+        patent = json.loads(line)
+        print(patent['publication'], patent['data']['Title'])
+```
+
+## 测试
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+测试覆盖分片边界、逆序与已完成项跳过、任务篡改、UTF-8、原文与翻译分离、公开号不符、权项不能替代说明书、连接重试、访问限制、数据库去重、合并冲突及证据文档编号重映射。
+
+早期流程参考：<https://github.com/deepinwine/google_patents_downloads>。当前版本在此基础需求上独立整理为可断点运行、可分片和可合并的采集流程。

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "dataset_id": "e24b6c5f3d5c34039179d8e53af4b6ad3f9a72f641a9bb31db612c2c0315b8b0",
+  "unique_publications": 42024,
+  "input_rows": 42024,
+  "master_file": "master.csv",
+  "sources": [
+    {
+      "file": "20261118020429551.XLSX",
+      "sha256": "496cc2b101b0e22306af4f7e3c0282d3c0e1fdd66762567a477dd78007f60871",
+      "bytes": 13986047
+    },
+    {
+      "file": "20261118020814206.XLSX",
+      "sha256": "463cfd49fdebc2c404ec96cd4f235ada9c45320736219293fd60ab04ad652e35",
+      "bytes": 13397926
+    },
+    {
+      "file": "20261118020956840.XLSX",
+      "sha256": "b657cf9d7ba726d7e012b41f4e5320a58c72823d9e09e4f2d425f3f8397209eb",
+      "bytes": 13830528
+    },
+    {
+      "file": "20261118021106644.XLSX",
+      "sha256": "283986b6ff985fbb9c14b605d3d39ac26de8dbe876c30c0413734bb89898e70a",
+      "bytes": 13708670
+    },
+    {
+      "file": "20261118021132127.XLSX",
+      "sha256": "2267fa41b46d50f83e32e38338fe53696124699d06004056c1c5cbd5f5b58c24",
+      "bytes": 3160249
+    }
+  ],
+  "tasks": {
+    "A": {
+      "file": "tasks/A.txt",
+      "count": 21012,
+      "sha256": "265812287906ec931e0600c8dae2b284600a32efae2bb61652636bc72fb2f5e2",
+      "direction": "forward"
+    },
+    "B": {
+      "file": "tasks/B.txt",
+      "count": 21012,
+      "sha256": "338e714ffa45d3389c385d3aba5851887e5c07e0e6d015b564bb61af5af5af42",
+      "direction": "reverse"
+    }
+  },
+  "metadata_archive": {
+    "file": "patent_master.jsonl.gz",
+    "sha256": "89653f4f585ac0a4fe1594e6e066e9ecff3f1a99f3678adf821d72a2d332397f",
+    "bytes": 52321553,
+    "rows": 42024
+  }
+}

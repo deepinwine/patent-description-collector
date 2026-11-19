@@ -69,7 +69,11 @@ def run(args):
   def stopped():return (workspace/'STOP').exists() or (workspace/'停止采集.flag').exists()
   def emit(state=None,**extra):
    if state:progress['state']=state
-   progress.update(extra);progress['updated_at']=store.now();progress['task_complete']=c.execute("SELECT COUNT(*) FROM task_members t JOIN patents p ON p.publication=t.publication WHERE t.task=? AND p.status='complete'",(args.task,)).fetchone()[0];progress['task_remaining']=len(publications)-progress['task_complete'];progress['all_database_complete']=c.execute("SELECT COUNT(*) FROM patents WHERE status='complete'").fetchone()[0];write_json(workspace/'progress.json',progress);print(json.dumps(progress,ensure_ascii=False),flush=True)
+   progress.update(extra);progress['updated_at']=store.now();progress['task_complete']=c.execute("SELECT COUNT(*) FROM task_members t JOIN patents p ON p.publication=t.publication WHERE t.task=? AND p.status='complete'",(args.task,)).fetchone()[0];progress['task_remaining']=len(publications)-progress['task_complete'];progress['all_database_complete']=c.execute("SELECT COUNT(*) FROM patents WHERE status='complete'").fetchone()[0];write_json(workspace/'progress.json',progress)
+   if (workspace/'采集进度.json').exists():
+    write_json(workspace/'采集进度.json',{'updated_at':progress['updated_at'],'total_patents':c.execute('SELECT COUNT(*) FROM patents').fetchone()[0],'status':dict(c.execute('SELECT status,COUNT(*) FROM patents GROUP BY status')),'documents':c.execute('SELECT COUNT(*) FROM documents').fetchone()[0],'run':progress})
+   if (workspace/'全量运行状态.json').exists():write_json(workspace/'全量运行状态.json',{'updated_at':progress['updated_at'],'pid':os.getpid(),'state':progress['state'],'task':args.task})
+   print(json.dumps(progress,ensure_ascii=False),flush=True)
   def wait(seconds,state):
    emit(state,retry_after_seconds=seconds);until=time.monotonic()+seconds
    while time.monotonic()<until:

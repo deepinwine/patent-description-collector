@@ -311,7 +311,7 @@ def main():
     p.add_argument('--shards', help='配合 --chunk-size 指定只运行部分分片，如 1 或 1-4 或 1,3,5')
     p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all', help='导出 CSV/ZIP 时的正文语言模式')
     p.add_argument('--export-jsonl', help='抓取结束后自动导出 JSONL 到指定路径')
-    p.add_argument('--export-jsonl-gz', help='抓取结束后自动导出压缩 JSONL.GZ（省 75%~80% 空间）')
+    p.add_argument('--export-jsonl-gz', help='抓取结束后自动导出压缩 JSONL.GZ（省 75%%~80%% 空间）')
     p.add_argument('--export-csv', help='抓取结束后自动导出 CSV（Excel 兼容）到指定路径')
     p.add_argument('--export-zip', help='抓取结束后自动打包导出 ZIP（含逐件 TXT/CSV/JSONL/PDF）到指定路径')
 

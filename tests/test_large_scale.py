@@ -405,6 +405,20 @@ class BigQueryDirectPullTests(unittest.TestCase):
             )
         self.assertEqual(client.query.call_count, 2)
 
+    def test_all_cli_subcommand_help_strings_render_cleanly(self):
+        import contextlib
+        import io
+        for subcmd in [
+            [], ['prepare'], ['batch'], ['split'], ['bigquery'], ['bq-pull'],
+            ['import-bulk'], ['serve'], ['init'], ['run'], ['status'], ['export'], ['merge'],
+        ]:
+            buf = io.StringIO()
+            with patch('sys.argv', ['patent_collector', *subcmd, '--help']), contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.main()
+            self.assertEqual(ctx.exception.code, 0)
+            self.assertTrue(len(buf.getvalue()) > 20)
+
 
 if __name__ == '__main__':
     unittest.main()

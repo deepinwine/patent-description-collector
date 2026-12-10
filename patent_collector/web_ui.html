@@ -457,13 +457,17 @@
       </div>
 
       <label class="field">
-        HTTP 代理（可选，留空自动读取 HTTPS_PROXY / HTTP_PROXY）
+        HTTP 代理（可选，支持逗号分隔多个代理自动轮换；留空自动读取 HTTPS_PROXY）
         <input id="proxyInput" type="text" placeholder="例如：http://127.0.0.1:7890">
       </label>
 
       <label class="checkbox-row">
         <input id="downloadPdfCheckbox" type="checkbox">
         <span>同时下载专利官方 PDF（页面提供 citation_pdf_url 时）</span>
+      </label>
+      <label class="checkbox-row">
+        <input id="noSaveHtmlCheckbox" type="checkbox">
+        <span>不保存原始 HTML 缓存（大批量任务大幅省空间和文件数）</span>
       </label>
       <label class="checkbox-row">
         <input id="strictDatesCheckbox" type="checkbox">
@@ -559,6 +563,7 @@
           </label>
           <a id="dlZip" class="btn success" href="#">下载完整打包 ZIP (TXT+CSV+JSONL+PDF)</a>
           <a id="dlCsv" class="btn" href="#">导出 CSV (Excel)</a>
+          <a id="dlJsonlGz" class="btn" href="#">导出压缩 JSONL.GZ</a>
           <a id="dlJsonl" class="btn" href="#">导出 JSONL</a>
           <a id="dlFailures" class="btn" href="#">导出失败清单</a>
           <a id="dlDb" class="btn" href="#">下载 SQLite</a>
@@ -741,6 +746,7 @@ function buildUploadPayload(autoStart) {
     base.delay = parseFloat(document.getElementById('delayInput').value || '3');
     base.retry_rounds = parseInt(document.getElementById('retryRoundsInput').value || '2', 10);
     base.download_pdf = document.getElementById('downloadPdfCheckbox').checked;
+    base.save_html = !document.getElementById('noSaveHtmlCheckbox').checked;
     base.require_alias_dates = document.getElementById('strictDatesCheckbox').checked;
     base.proxy = document.getElementById('proxyInput').value.trim();
   }
@@ -777,6 +783,10 @@ async function runPreview() {
       <div style="margin-top:6px;color:var(--warning);">
         跳过 ${res.invalid_count} 条无效/非公开号项（示例：${res.invalid_sample.slice(0, 5).map(x => escapeHtml(x.value)).join(', ')}）
       </div>` : '';
+    const scaleWarnHtml = res.unique_publications >= 50000 ? `
+      <div style="margin-top:8px;padding:8px 10px;border-radius:6px;background:#fef3c7;color:#92400e;">
+        提示：当前清单超过 5 万件，建议勾选「不保存原始 HTML 缓存」，或使用命令行 <code>batch --chunk-size 50000 --no-save-html</code> 分库运行，以及 <code>bigquery</code> + <code>import-bulk</code> 优先批量导入公开集后再补抓缺口（详见 docs/LARGE_SCALE_GUIDE.md）。
+      </div>` : '';
     box.innerHTML = `
       <div class="preview-stats">
         <span class="tag ok">有效去重公开号: ${res.unique_publications}</span>
@@ -786,6 +796,7 @@ async function runPreview() {
       </div>
       <div>预览前 ${Math.min(10, res.sample.length)} 个：${sampleHtml || '<span style="color:var(--danger)">无有效公开号</span>'}</div>
       ${invalidHtml}
+      ${scaleWarnHtml}
     `;
     box.style.display = 'block';
   } catch (err) {
@@ -983,6 +994,7 @@ function updateDownloadLinks(jobId) {
   const base = `/api/jobs/${encodeURIComponent(jobId)}/download`;
   document.getElementById('dlZip').href = `${base}/zip?text_mode=${mode}`;
   document.getElementById('dlCsv').href = `${base}/csv?text_mode=${mode}`;
+  document.getElementById('dlJsonlGz').href = `${base}/jsonl.gz`;
   document.getElementById('dlJsonl').href = `${base}/jsonl`;
   document.getElementById('dlFailures').href = `${base}/failures`;
   document.getElementById('dlDb').href = `${base}/db`;

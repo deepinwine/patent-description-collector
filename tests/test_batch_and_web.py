@@ -253,7 +253,7 @@ class MetadataAndAliasTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertEqual(client2.request.call_count, 0)
             self.assertEqual(mock_pdf.call_count, 1)
-            self.assertEqual(len(list((ws / 'pdf').glob('*.pdf'))), 1)
+            self.assertEqual(len(list((ws / 'pdf').rglob('*.pdf'))), 1)
 
 
 class BatchCliAndExportTests(unittest.TestCase):

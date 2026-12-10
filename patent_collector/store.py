@@ -73,6 +73,13 @@ def export_jsonl(c,path):
    f.write(json.dumps({'publication':pub,'metadata':metadata,'status':status,'documents':docs},ensure_ascii=False)+'\n')
  temp.replace(path)
 
+def export_jsonl_gz(c,path):
+ path=pathlib.Path(path);path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix(path.suffix+'.tmp')
+ with gzip.open(temp,'wt',encoding='utf-8') as f:
+  for pub,metadata,_gp,status,docs in _iter_patent_export_rows(c):
+   f.write(json.dumps({'publication':pub,'metadata':metadata,'status':status,'documents':docs},ensure_ascii=False)+'\n')
+ temp.replace(path)
+
 def _pick_gp_section(metadata,gp,meta_keys,gp_key,gp_orig_key,text_mode='all'):
  if text_mode=='original' and gp.get(gp_orig_key):
   return str(gp[gp_orig_key]).strip()
@@ -185,17 +192,21 @@ def merge_databases(target,sources):
      for row in src.execute('SELECT * FROM documents'):
       d=dict(row);d['paragraphs']=json.loads(d.pop('paragraphs_json'));validate_document(d)
       existing=out.execute('SELECT id FROM documents WHERE publication=? AND description_sha256=?',(d['publication'],d['description_sha256'])).fetchone()
-      raw=pathlib.Path(d['source_file']);raw=raw if raw.is_absolute() else path.parent/raw
-      kind='pdf' if 'pdf' in d['method'] else 'html';destination=kind+'/'+d['publication']+'.'+d['source_sha256']+'.'+kind+'.gz';dest=target.parent/destination
-      if raw.exists():
-       data=gzip.open(raw).read() if raw.suffix=='.gz' else raw.read_bytes()
-       if hashlib.sha256(data).hexdigest()==d['source_sha256']:
-        if not dest.exists():
-         dest.parent.mkdir(parents=True,exist_ok=True)
-         with gzip.open(dest,'wb') as f:f.write(data)
-         report['raw_files_copied']+=1
-       else:report['raw_files_bad_hash']+=1;destination='unavailable:'+d['source_sha256']
-      else:report['raw_files_missing']+=1;destination='unavailable:'+d['source_sha256']
+      src_file_str=str(d['source_file'] or '')
+      if src_file_str.startswith(('discarded:','bigquery:','bulk:')):
+       destination=src_file_str
+      else:
+       raw=pathlib.Path(src_file_str);raw=raw if raw.is_absolute() else path.parent/raw
+       kind='pdf' if 'pdf' in d['method'] else 'html';sha=d['source_sha256'];destination=f"{kind}/{sha[:2]}/{sha[2:4]}/{d['publication']}.{sha}.{kind}.gz";dest=target.parent/destination
+       if raw.exists():
+        data=gzip.open(raw).read() if raw.suffix=='.gz' else raw.read_bytes()
+        if hashlib.sha256(data).hexdigest()==sha:
+         if not dest.exists():
+          dest.parent.mkdir(parents=True,exist_ok=True)
+          with gzip.open(dest,'wb') as f:f.write(data)
+          report['raw_files_copied']+=1
+        else:report['raw_files_bad_hash']+=1;destination='unavailable:'+sha
+       else:report['raw_files_missing']+=1;destination='unavailable:'+sha
       mapping[row['id']]=save_document(out,d,destination,d['method']);report['documents_added']+=int(not existing)
      if src.execute("SELECT 1 FROM sqlite_master WHERE name='identifier_resolutions'").fetchone():
       for row in src.execute('SELECT * FROM identifier_resolutions'):out.execute('INSERT OR IGNORE INTO identifier_resolutions VALUES(?,?,?,?)',tuple(row))

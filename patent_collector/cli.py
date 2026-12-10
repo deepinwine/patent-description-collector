@@ -4,7 +4,7 @@ import json
 import pathlib
 import sqlite3
 
-from . import inputs, runner, store, tasks, web
+from . import bulk, inputs, network, runner, store, tasks, web
 from .network import PersistentHTTP
 
 write_json = runner.write_json
@@ -72,6 +72,7 @@ def run(args):
         if not set(selected) <= set(publications):
             raise ValueError('Requested publication does not belong to this task')
         active_publications = [p for p in publications if p in set(selected)]
+    proxy_list = network.parse_proxies(proxy=args.proxy, proxy_file=args.proxy_file)
     return runner.collect_publications(
         workspace=workspace,
         db_path=db,
@@ -90,15 +91,124 @@ def run(args):
         require_alias_dates=True,
         allow_kind_redirect=False,
         download_pdf=args.download_pdf,
+        save_html=not args.no_save_html,
         save_page_meta=False,
-        proxy=args.proxy,
+        proxies=proxy_list or None,
         transport_factory=PersistentHTTP,
         adopt_fn=lambda c: adopt(c, manifest, master),
     )
 
 
+def _export_after_batch(db, workspace, args, suffix=''):
+    if not (args.export_jsonl or args.export_jsonl_gz or args.export_csv or args.export_zip):
+        return
+
+    def with_suffix(path_str):
+        if not suffix:
+            return path_str
+        p = pathlib.Path(path_str)
+        if p.name.lower().endswith('.jsonl.gz'):
+            return str(p.with_name(p.name[:-9] + suffix + '.jsonl.gz'))
+        return str(p.with_name(p.stem + suffix + p.suffix))
+
+    c = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
+    try:
+        if args.export_jsonl:
+            store.export_jsonl(c, with_suffix(args.export_jsonl))
+        if args.export_jsonl_gz:
+            store.export_jsonl_gz(c, with_suffix(args.export_jsonl_gz))
+        if args.export_csv:
+            store.export_csv(c, with_suffix(args.export_csv), text_mode=args.text_mode)
+        if args.export_zip:
+            store.export_zip(c, with_suffix(args.export_zip), workspace=workspace, text_mode=args.text_mode)
+    finally:
+        c.close()
+
+
 def batch(args):
     workspace, db = paths(args)
+    proxy_list = network.parse_proxies(proxy=args.proxy, proxy_file=args.proxy_file)
+
+    # Chunked multi-database mode for massive lists (e.g. 100k - 2M patents)
+    if args.chunk_size and args.chunk_size > 0:
+        if args.db:
+            raise ValueError('Cannot combine --chunk-size with single --db; each shard gets its own workspace database')
+        manifest_path = workspace / 'shards_manifest.json'
+        if args.input or args.publications:
+            parsed = inputs.load_inputs(
+                paths=args.input,
+                publications=args.publications,
+                column=args.column,
+            )
+            if not parsed['records']:
+                raise ValueError('No valid publication numbers found in provided input')
+            manifest = bulk.split_records_to_shards(parsed['records'], workspace, chunk_size=args.chunk_size)
+            print(
+                json.dumps(
+                    {
+                        'chunked_batch_initialized': True,
+                        'workspace': str(workspace),
+                        'total_publications': manifest['total_publications'],
+                        'chunk_size': manifest['chunk_size'],
+                        'shard_count': manifest['shard_count'],
+                        'duplicates_skipped': parsed['duplicates'],
+                        'invalid_skipped': len(parsed['invalid']),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+        elif manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        else:
+            raise ValueError('Provide --input/--publications or point --workspace to an existing chunked workspace')
+
+        selected_indices = bulk.parse_shard_selection(args.shards, manifest['shard_count'])
+        overall_code = 0
+        for shard in manifest['shards']:
+            if shard['index'] not in selected_indices:
+                continue
+            shard_ws = workspace / shard['name']
+            shard_db = shard_ws / 'patents.sqlite3'
+            if not shard_db.exists():
+                shard_records = inputs.parse_file(workspace / shard['jsonl_gz_file'])['records']
+                runner.init_custom_workspace(
+                    workspace=shard_ws,
+                    records=shard_records,
+                    db=shard_db,
+                    job_name=f"{args.job_name or workspace.name}-{shard['name']}",
+                    task_name='ALL',
+                )
+            pubs, dataset_id = runner.load_custom_publications(shard_db, task_name='ALL')
+            code = runner.collect_publications(
+                workspace=shard_ws,
+                db_path=shard_db,
+                publications=pubs,
+                active_publications=pubs,
+                task_name='ALL',
+                dataset_id=dataset_id,
+                delay=args.delay,
+                limit=args.limit,
+                retry_rounds=args.retry_rounds,
+                network_pause=args.network_pause,
+                max_network_pauses=args.max_network_pauses,
+                access_pause=args.access_pause,
+                max_access_pauses=args.max_access_pauses,
+                retry_failures=args.retry_failures,
+                require_alias_dates=args.strict_alias_dates,
+                allow_kind_redirect=not args.strict_kind_code,
+                download_pdf=args.download_pdf,
+                save_html=not args.no_save_html,
+                save_page_meta=True,
+                proxies=proxy_list or None,
+                transport_factory=PersistentHTTP,
+            )
+            _export_after_batch(shard_db, shard_ws, args, suffix='_' + shard['name'])
+            if code != 0:
+                overall_code = code
+                break
+        return overall_code
+
     if args.input or args.publications:
         parsed = inputs.load_inputs(
             paths=args.input,
@@ -155,22 +265,13 @@ def batch(args):
         require_alias_dates=args.strict_alias_dates,
         allow_kind_redirect=not args.strict_kind_code,
         download_pdf=args.download_pdf,
+        save_html=not args.no_save_html,
         save_page_meta=True,
-        proxy=args.proxy,
+        proxies=proxy_list or None,
         transport_factory=PersistentHTTP,
     )
 
-    if args.export_jsonl or args.export_csv or args.export_zip:
-        c = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
-        try:
-            if args.export_jsonl:
-                store.export_jsonl(c, args.export_jsonl)
-            if args.export_csv:
-                store.export_csv(c, args.export_csv, text_mode=args.text_mode)
-            if args.export_zip:
-                store.export_zip(c, args.export_zip, workspace=workspace, text_mode=args.text_mode)
-        finally:
-            c.close()
+    _export_after_batch(db, workspace, args)
     return code
 
 
@@ -201,13 +302,41 @@ def main():
     p.add_argument('--max-access-pauses', type=int, default=3)
     p.add_argument('--retry-failures', action='store_true')
     p.add_argument('--download-pdf', action='store_true', help='同时下载页面提供的官方专利 PDF（支持对已完成项补下）')
+    p.add_argument('--no-save-html', action='store_true', help='不落盘原始 html.gz 缓存（大幅节省百万级任务的磁盘空间和文件数）')
     p.add_argument('--strict-alias-dates', action='store_true', help='严格要求日期元数据才执行韩/日编号格式兼容')
     p.add_argument('--strict-kind-code', action='store_true', help='禁用无种类码公开号（如 US7654321）的自动重定向解析')
-    p.add_argument('--proxy', help='HTTP 代理地址（如 http://127.0.0.1:7890；留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
+    p.add_argument('--proxy', help='HTTP 代理地址（支持逗号分隔多个代理自动轮换；留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
+    p.add_argument('--proxy-file', help='代理列表文件（每行一个代理地址，触发限流时自动切换）')
+    p.add_argument('--chunk-size', type=int, default=0, help='按每 N 件自动切分多个独立子分片库（建议大任务设为 50000）')
+    p.add_argument('--shards', help='配合 --chunk-size 指定只运行部分分片，如 1 或 1-4 或 1,3,5')
     p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all', help='导出 CSV/ZIP 时的正文语言模式')
     p.add_argument('--export-jsonl', help='抓取结束后自动导出 JSONL 到指定路径')
+    p.add_argument('--export-jsonl-gz', help='抓取结束后自动导出压缩 JSONL.GZ（省 75%~80% 空间）')
     p.add_argument('--export-csv', help='抓取结束后自动导出 CSV（Excel 兼容）到指定路径')
     p.add_argument('--export-zip', help='抓取结束后自动打包导出 ZIP（含逐件 TXT/CSV/JSONL/PDF）到指定路径')
+
+    p = sub.add_parser('split', help='将超大公开号清单按每片 N 件切分为多个独立分片文件（用于多机/分库采集）')
+    p.add_argument('-i', '--input', nargs='+', required=True)
+    p.add_argument('--column')
+    p.add_argument('--output', default='custom_shards')
+    p.add_argument('--chunk-size', type=int, default=50000)
+
+    p = sub.add_parser('bigquery', help='为任意公开号清单生成 Google Patents Public Data (BigQuery) 批量导出包（CSV + SQL + 脚本）')
+    p.add_argument('-i', '--input', nargs='+')
+    p.add_argument('-p', '--publications', nargs='+')
+    p.add_argument('--column')
+    p.add_argument('--output', default='bq_export')
+    p.add_argument('--dataset', default='YOUR_PROJECT.patent_work')
+    p.add_argument('--table', default='target_publications')
+    p.add_argument('--gcs-uri', default='gs://YOUR_BUCKET/patent_export/patents-*.jsonl.gz')
+
+    p = sub.add_parser('import-bulk', help='将 BigQuery 导出的 JSONL / JSONL.GZ 批量导入本地库（已含全文的项后续 batch 会自动跳过）')
+    p.add_argument('-i', '--input', nargs='+', required=True, help='一个或多个 BigQuery 导出的 .jsonl / .jsonl.gz 文件')
+    p.add_argument('--workspace', default='work-batch')
+    p.add_argument('--db')
+    p.add_argument('--job-name')
+    p.add_argument('--prefer-languages', nargs='+', default=['zh', 'en', 'ja', 'ko'])
+    p.add_argument('--only-existing', action='store_true', help='仅回填工作目录中已存在的公开号')
 
     p = sub.add_parser('serve', aliases=['web'], help='启动本地 Web 界面，支持拖拽上传任意公开号清单并批量下载')
     p.add_argument('--host', default='127.0.0.1')
@@ -226,7 +355,7 @@ def main():
             p.add_argument('--sources', default='data/sources')
         if command == 'export':
             p.add_argument('--output', required=True)
-            p.add_argument('--format', choices=['auto', 'jsonl', 'csv', 'zip'], default='auto')
+            p.add_argument('--format', choices=['auto', 'jsonl', 'jsonl.gz', 'csv', 'zip'], default='auto')
             p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all')
         if command == 'run':
             p.add_argument('--task', choices=['A', 'B'], required=True)
@@ -240,7 +369,9 @@ def main():
             p.add_argument('--publications-file')
             p.add_argument('--retry-failures', action='store_true')
             p.add_argument('--download-pdf', action='store_true')
+            p.add_argument('--no-save-html', action='store_true')
             p.add_argument('--proxy', help='HTTP 代理地址（留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
+            p.add_argument('--proxy-file', help='代理列表文件（每行一个代理地址）')
 
     p = sub.add_parser('merge')
     p.add_argument('--target', required=True)
@@ -259,6 +390,32 @@ def main():
         if args.delay < 0 or args.limit < 0:
             parser.error('delay/limit must be non-negative')
         return batch(args)
+    elif args.command == 'split':
+        parsed = inputs.load_inputs(paths=args.input, column=args.column)
+        manifest = bulk.split_records_to_shards(parsed['records'], args.output, chunk_size=args.chunk_size)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+    elif args.command == 'bigquery':
+        if not args.input and not args.publications:
+            parser.error('Provide --input and/or --publications')
+        parsed = inputs.load_inputs(paths=args.input, publications=args.publications, column=args.column)
+        report = bulk.generate_bigquery_package(
+            parsed['records'],
+            args.output,
+            dataset=args.dataset,
+            table=args.table,
+            gcs_uri=args.gcs_uri,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == 'import-bulk':
+        report = bulk.import_bulk_jsonl(
+            args.input,
+            workspace=args.workspace,
+            db=args.db,
+            job_name=args.job_name,
+            prefer_languages=args.prefer_languages,
+            only_existing=args.only_existing,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     elif args.command in ('serve', 'web'):
         web.serve(
             host=args.host,
@@ -288,13 +445,22 @@ def main():
             fmt = args.format
             if fmt == 'auto':
                 lower = str(args.output).lower()
-                fmt = 'zip' if lower.endswith('.zip') else 'csv' if lower.endswith('.csv') else 'jsonl'
+                if lower.endswith('.zip'):
+                    fmt = 'zip'
+                elif lower.endswith('.csv'):
+                    fmt = 'csv'
+                elif lower.endswith('.jsonl.gz') or lower.endswith('.gz'):
+                    fmt = 'jsonl.gz'
+                else:
+                    fmt = 'jsonl'
             c = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
             try:
                 if fmt == 'zip':
                     store.export_zip(c, args.output, workspace=workspace, text_mode=args.text_mode)
                 elif fmt == 'csv':
                     store.export_csv(c, args.output, text_mode=args.text_mode)
+                elif fmt == 'jsonl.gz':
+                    store.export_jsonl_gz(c, args.output)
                 else:
                     store.export_jsonl(c, args.output)
             finally:

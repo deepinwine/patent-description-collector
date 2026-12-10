@@ -16,7 +16,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import inputs, runner, store
+from . import inputs, network, runner, store
 
 JOB_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 PUB_ID_RE = re.compile(r'^[A-Za-z0-9_-]{2,40}$')
@@ -125,7 +125,7 @@ class JobManager:
             outcome_counts = {outcome: count for outcome, count in rows}
             failed = sum(outcome_counts.values())
             pending = max(0, total - complete - failed)
-            pdf_count = len(list((ws / 'pdf').glob('*.pdf'))) if (ws / 'pdf').exists() else 0
+            pdf_count = len(list((ws / 'pdf').rglob('*.pdf'))) if (ws / 'pdf').exists() else 0
         finally:
             c.close()
 
@@ -154,6 +154,7 @@ class JobManager:
                 'delay': config.get('delay', 3.0),
                 'retry_rounds': config.get('retry_rounds', 2),
                 'download_pdf': bool(config.get('download_pdf', False)),
+                'save_html': bool(config.get('save_html', True)),
                 'require_alias_dates': bool(config.get('require_alias_dates', False)),
                 'allow_kind_redirect': bool(config.get('allow_kind_redirect', True)),
                 'proxy': config.get('proxy', self.default_proxy or ''),
@@ -213,6 +214,7 @@ class JobManager:
         delay=None,
         retry_rounds=None,
         download_pdf=None,
+        save_html=None,
         require_alias_dates=None,
         allow_kind_redirect=None,
         proxy=None,
@@ -252,6 +254,7 @@ class JobManager:
             cfg.setdefault('delay', 3.0)
             cfg.setdefault('retry_rounds', 2)
             cfg.setdefault('download_pdf', False)
+            cfg.setdefault('save_html', True)
             cfg.setdefault('require_alias_dates', False)
             cfg.setdefault('allow_kind_redirect', True)
             cfg.setdefault('proxy', self.default_proxy or '')
@@ -266,6 +269,8 @@ class JobManager:
             cfg['retry_rounds'] = max(0, int(retry_rounds))
         if download_pdf is not None:
             cfg['download_pdf'] = bool(download_pdf)
+        if save_html is not None:
+            cfg['save_html'] = bool(save_html)
         if require_alias_dates is not None:
             cfg['require_alias_dates'] = bool(require_alias_dates)
         if allow_kind_redirect is not None:
@@ -298,6 +303,7 @@ class JobManager:
         retry_rounds=None,
         retry_failures=False,
         download_pdf=None,
+        save_html=None,
         require_alias_dates=None,
         allow_kind_redirect=None,
         proxy=None,
@@ -326,6 +332,8 @@ class JobManager:
                 cfg['retry_rounds'] = max(0, int(retry_rounds))
             if download_pdf is not None:
                 cfg['download_pdf'] = bool(download_pdf)
+            if save_html is not None:
+                cfg['save_html'] = bool(save_html)
             if require_alias_dates is not None:
                 cfg['require_alias_dates'] = bool(require_alias_dates)
             if allow_kind_redirect is not None:
@@ -343,7 +351,7 @@ class JobManager:
             def on_progress(prog):
                 state_box['progress'] = prog
 
-            effective_proxy = cfg.get('proxy') or self.default_proxy or None
+            effective_proxies = network.parse_proxies(proxy=cfg.get('proxy') or self.default_proxy)
 
             def worker():
                 try:
@@ -361,8 +369,9 @@ class JobManager:
                         require_alias_dates=bool(cfg.get('require_alias_dates', False)),
                         allow_kind_redirect=bool(cfg.get('allow_kind_redirect', True)),
                         download_pdf=bool(cfg.get('download_pdf', False)),
+                        save_html=bool(cfg.get('save_html', True)),
                         save_page_meta=True,
-                        proxy=effective_proxy,
+                        proxies=effective_proxies or None,
                         transport_factory=self.transport_factory,
                         stop_event=stop_event,
                         on_progress=on_progress,
@@ -577,6 +586,10 @@ class JobManager:
                 out = tmp_dir / f'{job_id}.jsonl'
                 store.export_jsonl(c, out)
                 return out, f'{job_id}.jsonl', 'application/x-ndjson; charset=utf-8', tmp_dir
+            if kind in ('jsonl.gz', 'jsonl_gz'):
+                out = tmp_dir / f'{job_id}.jsonl.gz'
+                store.export_jsonl_gz(c, out)
+                return out, f'{job_id}.jsonl.gz', 'application/gzip', tmp_dir
             if kind == 'csv':
                 out = tmp_dir / f'{job_id}.csv'
                 store.export_csv(c, out, text_mode=text_mode)
@@ -728,6 +741,7 @@ def create_server(host='127.0.0.1', port=8000, jobs_dir='work-jobs', transport_f
                         delay=body.get('delay'),
                         retry_rounds=body.get('retry_rounds'),
                         download_pdf=body.get('download_pdf'),
+                        save_html=body.get('save_html'),
                         require_alias_dates=body.get('require_alias_dates'),
                         allow_kind_redirect=body.get('allow_kind_redirect'),
                         proxy=body.get('proxy'),
@@ -745,6 +759,7 @@ def create_server(host='127.0.0.1', port=8000, jobs_dir='work-jobs', transport_f
                             retry_rounds=body.get('retry_rounds'),
                             retry_failures=bool(body.get('retry_failures', False)),
                             download_pdf=body.get('download_pdf'),
+                            save_html=body.get('save_html'),
                             require_alias_dates=body.get('require_alias_dates'),
                             allow_kind_redirect=body.get('allow_kind_redirect'),
                             proxy=body.get('proxy'),

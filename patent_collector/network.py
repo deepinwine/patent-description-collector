@@ -90,11 +90,62 @@ def _make_https_connection(proxy=None):
     return conn
 
 
+def parse_proxies(proxy=None, proxies=None, proxy_file=None):
+    """Parse one or more proxy URLs from comma-separated string, list, or text file."""
+    raw_items = []
+    if proxy:
+        for part in str(proxy).split(','):
+            part = part.strip()
+            if part:
+                raw_items.append(part)
+    if proxies:
+        for item in proxies:
+            for part in str(item).split(','):
+                part = part.strip()
+                if part:
+                    raw_items.append(part)
+    if proxy_file:
+        for line in pathlib.Path(proxy_file).read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if line and not line.startswith('#'):
+                raw_items.append(line)
+    resolved = []
+    seen = set()
+    for item in raw_items:
+        url = resolve_proxy(proxy=item)
+        if url and url not in seen:
+            seen.add(url)
+            resolved.append(url)
+    return resolved
+
+
 class PersistentHTTP:
-    def __init__(self, factory=None, proxy=None):
+    def __init__(self, factory=None, proxy=None, proxies=None):
         self.connection = None
-        self.proxy = proxy
-        self.factory = factory or (lambda: _make_https_connection(proxy=self.proxy))
+        self.proxies = parse_proxies(proxy=proxy, proxies=proxies)
+        self._proxy_index = 0
+        self._rotations_since_success = 0
+        self.proxy = self.proxies[0] if self.proxies else None
+        self.factory = factory or (lambda: _make_https_connection(proxy=self.current_proxy))
+
+    @property
+    def current_proxy(self):
+        if not self.proxies:
+            return None
+        return self.proxies[self._proxy_index]
+
+    def rotate_proxy(self):
+        """Advance to the next proxy in the pool; return False after a full cycle without success."""
+        if len(self.proxies) <= 1:
+            return False
+        if self._rotations_since_success >= len(self.proxies) - 1:
+            self._rotations_since_success = 0
+            return False
+        self.close()
+        self._proxy_index = (self._proxy_index + 1) % len(self.proxies)
+        self.proxy = self.proxies[self._proxy_index]
+        self._rotations_since_success += 1
+        return True
 
     def close(self):
         if self.connection:
@@ -130,6 +181,8 @@ class PersistentHTTP:
                         if next_parsed.scheme == 'https' and next_parsed.hostname == 'patents.google.com':
                             current_url = next_url
                             continue
+                if status not in (403, 429, 503):
+                    self._rotations_since_success = 0
                 return 0, status, body, ''
             except (OSError, http.client.HTTPException) as e:
                 self.close()

@@ -105,7 +105,7 @@ def fetch_pdf_bytes(url, proxy=None, retries=3, pause=time.sleep, opener=None):
 
 def save_pdf_bytes(raw, publication, workspace):
     sha = hashlib.sha256(raw).hexdigest()
-    name = f'pdf/{publication}.{sha}.pdf'
+    name = f'pdf/{sha[:2]}/{sha[2:4]}/{publication}.{sha}.pdf'
     path = pathlib.Path(workspace) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():

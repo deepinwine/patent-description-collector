@@ -176,8 +176,10 @@ def collect_publications(
     require_alias_dates=True,
     allow_kind_redirect=False,
     download_pdf=False,
+    save_html=True,
     save_page_meta=False,
     proxy=None,
+    proxies=None,
     transport_factory=None,
     adopt_fn=None,
     stop_event=None,
@@ -192,7 +194,12 @@ def collect_publications(
 
     with process_lock(workspace):
         c = store.connect(db_path)
-        transport = transport_cls(proxy=proxy) if proxy else transport_cls()
+        if proxies:
+            transport = transport_cls(proxies=proxies)
+        elif proxy:
+            transport = transport_cls(proxy=proxy)
+        else:
+            transport = transport_cls()
         if adopt_fn:
             adopt_fn(c)
         ensure_task_table(c)
@@ -332,14 +339,19 @@ def collect_publications(
                         outcome = 'not_found' if code == 404 else 'http_error'
                         detail = json.dumps(result['events'])
                     else:
-                        name = 'html/' + pub + '.' + hashlib.sha256(raw).hexdigest() + '.html.gz'
-                        local = workspace / name
-                        local.parent.mkdir(exist_ok=True)
-                        with gzip.open(local, 'wb') as f:
-                            f.write(raw)
+                        raw_sha = hashlib.sha256(raw).hexdigest()
+                        if save_html:
+                            name = f'html/{raw_sha[:2]}/{raw_sha[2:4]}/{pub}.{raw_sha}.html.gz'
+                            local = workspace / name
+                            local.parent.mkdir(parents=True, exist_ok=True)
+                            with gzip.open(local, 'wb') as f:
+                                f.write(raw)
+                        else:
+                            name = f'discarded:{raw_sha}'
                         pdf_file = result.get('pdf_source_file')
+                        active_proxy = getattr(transport, 'current_proxy', None) or proxy
                         if download_pdf and not pdf_file and result.get('identifier_resolution'):
-                            pdf_file = download_official_pdf(result, pub, workspace, proxy=proxy)
+                            pdf_file = download_official_pdf(result, pub, workspace, proxy=active_proxy)
                         if save_page_meta or pdf_file:
                             store.save_page_metadata(c, pub, result.get('page_metadata'), pdf_file=pdf_file)
                         d = result.get('document')
@@ -391,8 +403,14 @@ def collect_publications(
                         (pub, store.now(), url, 'blocked', str(e)),
                     )
                     c.commit()
-                    access_pauses += 1
                     transport.close()
+                    if hasattr(transport, 'rotate_proxy') and transport.rotate_proxy():
+                        emit('running')
+                        if delay > 0 and not sleep_interruptible(min(delay, 2.0)):
+                            emit('stopped')
+                            return False
+                        continue
+                    access_pauses += 1
                     if access_pauses >= max_access_pauses:
                         emit('paused_access_limit')
                         return False

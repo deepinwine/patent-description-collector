@@ -88,6 +88,23 @@ python -m patent_collector export --workspace work-custom --output work-custom/o
 python -m patent_collector prepare --sources my_list.csv --output custom_data
 ```
 
+### 4. 十万至百万级大规模采集（分库 / BigQuery 混合方案）
+
+针对 10 万 – 200 万+ 公开号清单，本仓库已内置两级哈希目录分桶（`html/ab/cd/...`、`pdf/ab/cd/...`）、`--no-save-html`、`.jsonl.gz` 流式压缩导出、`split` / `batch --chunk-size` 自动分库、多代理轮换（`--proxy-file`），以及 **Google Patents Public Data (BigQuery) 一键生成与批量导入**：
+
+```sh
+# 1) 生成 BigQuery 批量导出包（上传 CSV + 自动国家过滤 SQL + bq 执行脚本）
+python -m patent_collector bigquery --input my_2m_list.csv --output bq_export
+
+# 2) 将 BigQuery 导出的 JSONL.GZ 导入本地库（含全文的项自动标记为 complete）
+python -m patent_collector import-bulk --input bq_downloads/*.jsonl.gz --workspace work-batch
+
+# 3) 只补抓剩余缺失项（自动跳过已完成项；大任务可加 --chunk-size 50000 --no-save-html）
+python -m patent_collector batch --workspace work-batch --no-save-html --proxy-file proxies.txt --export-jsonl-gz out.jsonl.gz
+```
+
+详见 [百万级专利采集与存储避坑指南（含 BigQuery / USPTO / EPO / WIPO / CNIPA 获取方式）](docs/LARGE_SCALE_GUIDE.md)。
+
 ---
 
 ## 原有固定总表与双机分片流程（完全兼容）

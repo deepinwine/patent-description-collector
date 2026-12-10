@@ -145,6 +145,8 @@ def parse_text_content(text, source_name='inline.txt'):
         line = raw_line.strip()
         if not line or line.startswith('#') or line.startswith('//'):
             continue
+        # Preserve thousands-separator commas inside numbers like "US 11,234,567 B2"
+        line = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', line)
         # First split on explicit delimiters: comma, Chinese comma/dunhao, semicolon, tab, pipe
         segments = re.split(r'[,，、;；\t|]+', line)
         for seg in segments:
@@ -382,6 +384,8 @@ def parse_json_bytes(raw_bytes, source_name='input.jsonl', column=None):
 def parse_bytes(raw_bytes, filename, column=None):
     """Dispatch parsing based on filename extension."""
     lower = filename.lower()
+    if lower.endswith('.xls'):
+        raise ValueError('暂不支持旧版 .xls 格式，请用 Excel 另存为 .xlsx 或 .csv 后再上传')
     if lower.endswith(('.xlsx', '.xlsm')):
         return parse_excel_bytes(raw_bytes, source_name=filename, column=column)
     if lower.endswith('.csv'):

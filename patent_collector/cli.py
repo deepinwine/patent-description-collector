@@ -88,8 +88,10 @@ def run(args):
         max_access_pauses=args.max_access_pauses,
         retry_failures=args.retry_failures,
         require_alias_dates=True,
+        allow_kind_redirect=False,
         download_pdf=args.download_pdf,
         save_page_meta=False,
+        proxy=args.proxy,
         transport_factory=PersistentHTTP,
         adopt_fn=lambda c: adopt(c, manifest, master),
     )
@@ -151,8 +153,10 @@ def batch(args):
         max_access_pauses=args.max_access_pauses,
         retry_failures=args.retry_failures,
         require_alias_dates=args.strict_alias_dates,
+        allow_kind_redirect=not args.strict_kind_code,
         download_pdf=args.download_pdf,
         save_page_meta=True,
+        proxy=args.proxy,
         transport_factory=PersistentHTTP,
     )
 
@@ -162,9 +166,9 @@ def batch(args):
             if args.export_jsonl:
                 store.export_jsonl(c, args.export_jsonl)
             if args.export_csv:
-                store.export_csv(c, args.export_csv)
+                store.export_csv(c, args.export_csv, text_mode=args.text_mode)
             if args.export_zip:
-                store.export_zip(c, args.export_zip, workspace=workspace)
+                store.export_zip(c, args.export_zip, workspace=workspace, text_mode=args.text_mode)
         finally:
             c.close()
     return code
@@ -196,8 +200,11 @@ def main():
     p.add_argument('--access-pause', type=int, default=1800)
     p.add_argument('--max-access-pauses', type=int, default=3)
     p.add_argument('--retry-failures', action='store_true')
-    p.add_argument('--download-pdf', action='store_true', help='同时下载页面提供的官方专利 PDF')
+    p.add_argument('--download-pdf', action='store_true', help='同时下载页面提供的官方专利 PDF（支持对已完成项补下）')
     p.add_argument('--strict-alias-dates', action='store_true', help='严格要求日期元数据才执行韩/日编号格式兼容')
+    p.add_argument('--strict-kind-code', action='store_true', help='禁用无种类码公开号（如 US7654321）的自动重定向解析')
+    p.add_argument('--proxy', help='HTTP 代理地址（如 http://127.0.0.1:7890；留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
+    p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all', help='导出 CSV/ZIP 时的正文语言模式')
     p.add_argument('--export-jsonl', help='抓取结束后自动导出 JSONL 到指定路径')
     p.add_argument('--export-csv', help='抓取结束后自动导出 CSV（Excel 兼容）到指定路径')
     p.add_argument('--export-zip', help='抓取结束后自动打包导出 ZIP（含逐件 TXT/CSV/JSONL/PDF）到指定路径')
@@ -206,6 +213,7 @@ def main():
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=8000)
     p.add_argument('--jobs-dir', default='work-jobs')
+    p.add_argument('--proxy', help='默认 HTTP 代理地址（如 http://127.0.0.1:7890）')
     p.add_argument('--open', action='store_true', dest='open_browser', help='启动后自动在浏览器打开')
 
     for command in ['init', 'run', 'status', 'export']:
@@ -219,6 +227,7 @@ def main():
         if command == 'export':
             p.add_argument('--output', required=True)
             p.add_argument('--format', choices=['auto', 'jsonl', 'csv', 'zip'], default='auto')
+            p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all')
         if command == 'run':
             p.add_argument('--task', choices=['A', 'B'], required=True)
             p.add_argument('--delay', type=float, default=5)
@@ -231,6 +240,7 @@ def main():
             p.add_argument('--publications-file')
             p.add_argument('--retry-failures', action='store_true')
             p.add_argument('--download-pdf', action='store_true')
+            p.add_argument('--proxy', help='HTTP 代理地址（留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
 
     p = sub.add_parser('merge')
     p.add_argument('--target', required=True)
@@ -250,7 +260,13 @@ def main():
             parser.error('delay/limit must be non-negative')
         return batch(args)
     elif args.command in ('serve', 'web'):
-        web.serve(host=args.host, port=args.port, jobs_dir=args.jobs_dir, open_browser=args.open_browser)
+        web.serve(
+            host=args.host,
+            port=args.port,
+            jobs_dir=args.jobs_dir,
+            open_browser=args.open_browser,
+            proxy=args.proxy,
+        )
     elif args.command == 'merge':
         print(json.dumps(store.merge_databases(args.target, args.inputs), ensure_ascii=False, indent=2))
     else:
@@ -276,9 +292,9 @@ def main():
             c = sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True)
             try:
                 if fmt == 'zip':
-                    store.export_zip(c, args.output, workspace=workspace)
+                    store.export_zip(c, args.output, workspace=workspace, text_mode=args.text_mode)
                 elif fmt == 'csv':
-                    store.export_csv(c, args.output)
+                    store.export_csv(c, args.output, text_mode=args.text_mode)
                 else:
                     store.export_jsonl(c, args.output)
             finally:

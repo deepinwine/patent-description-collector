@@ -1,4 +1,5 @@
-import csv,datetime,gzip,hashlib,io,json,pathlib,shutil,sqlite3,zipfile
+import csv,datetime,gzip,hashlib,io,json,pathlib,shutil,sqlite3,tempfile,zipfile
+from .parser import render_description_text
 
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -72,7 +73,12 @@ def export_jsonl(c,path):
    f.write(json.dumps({'publication':pub,'metadata':metadata,'status':status,'documents':docs},ensure_ascii=False)+'\n')
  temp.replace(path)
 
-def export_csv(c,path):
+def _pick_gp_section(metadata,gp,meta_keys,gp_key,gp_orig_key,text_mode='all'):
+ if text_mode=='original' and gp.get(gp_orig_key):
+  return str(gp[gp_orig_key]).strip()
+ return _meta_val(metadata,gp,meta_keys,gp_key)
+
+def export_csv(c,path,text_mode='all'):
  path=pathlib.Path(path);path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix(path.suffix+'.tmp')
  headers=['publication','status','title','language','publication_date','filing_date','assignees','inventors','source_url','pdf_file','abstract','description_text','claims','description_chars','retrieved_at']
  with temp.open('w',encoding='utf-8-sig',newline='') as f:
@@ -84,22 +90,23 @@ def export_csv(c,path):
    filing_date=_meta_val(metadata,gp,('Application Date','Filing Date','filing_date','application_date','申请日'),'filing_date')
    assignees=_meta_val(metadata,gp,('Assignee','Assignees','Applicant','Applicants','Current Assignee','申请人','当前权利人','专利权人'),'assignees')
    inventors=_meta_val(metadata,gp,('Inventor','Inventors','发明人'),'inventors')
-   abstract=_meta_val(metadata,gp,('Abstract','abstract','摘要'),'abstract')
-   claims=_meta_val(metadata,gp,('Claims','claims','权利要求','权利要求书'),'claims')
-   desc=doc.get('description_text','')
+   abstract=_pick_gp_section(metadata,gp,('Abstract','abstract','摘要'),'abstract','abstract_original',text_mode=text_mode)
+   claims=_pick_gp_section(metadata,gp,('Claims','claims','权利要求','权利要求书'),'claims','claims_original',text_mode=text_mode)
+   desc=render_description_text(doc,text_mode=text_mode)
    pdf_file=gp.get('pdf_file') or (doc.get('source_file') if doc.get('method')=='google_patents_pdf_text' else '')
    writer.writerow([pub,status,title,doc.get('language') or gp.get('language',''),pub_date,filing_date,assignees,inventors,doc.get('source_url') or gp.get('canonical_url',''),pdf_file,abstract,desc,claims,len(desc),doc.get('retrieved_at','')])
  temp.replace(path)
 
-def format_patent_txt(pub,metadata,gp,docs):
+def format_patent_txt(pub,metadata,gp,docs,text_mode='all'):
  doc=docs[-1] if docs else {}
  title=_meta_val(metadata,gp,('Title','title','标题','发明名称','专利名称'),'title')
  pub_date=_meta_val(metadata,gp,('Publication Date','publication_date','公开日','公开（公告）日','公开(公告)日','公告日'),'publication_date')
  filing_date=_meta_val(metadata,gp,('Application Date','Filing Date','filing_date','application_date','申请日'),'filing_date')
  assignees=_meta_val(metadata,gp,('Assignee','Assignees','Applicant','Applicants','Current Assignee','申请人','当前权利人','专利权人'),'assignees')
  inventors=_meta_val(metadata,gp,('Inventor','Inventors','发明人'),'inventors')
- abstract=_meta_val(metadata,gp,('Abstract','abstract','摘要'),'abstract')
- claims=_meta_val(metadata,gp,('Claims','claims','权利要求','权利要求书'),'claims')
+ abstract=_pick_gp_section(metadata,gp,('Abstract','abstract','摘要'),'abstract','abstract_original',text_mode=text_mode)
+ claims=_pick_gp_section(metadata,gp,('Claims','claims','权利要求','权利要求书'),'claims','claims_original',text_mode=text_mode)
+ desc=render_description_text(doc,text_mode=text_mode)
  url=doc.get('source_url') or gp.get('canonical_url') or f'https://patents.google.com/patent/{pub}/en'
  lines=[f'Publication: {pub}']
  if title:lines.append(f'Title: {title}')
@@ -110,44 +117,49 @@ def format_patent_txt(pub,metadata,gp,docs):
  if doc.get('language') or gp.get('language'):lines.append(f"Language: {doc.get('language') or gp.get('language')}")
  lines.append(f'Source URL: {url}')
  if abstract:lines.extend(['','=== ABSTRACT ===',abstract])
- if doc.get('description_text'):lines.extend(['','=== DESCRIPTION ===',doc['description_text']])
+ if desc:lines.extend(['','=== DESCRIPTION ===',desc])
  if claims:lines.extend(['','=== CLAIMS ===',claims])
  return '\n'.join(lines)+'\n'
 
-def export_zip(c,path,workspace=None):
+def export_zip(c,path,workspace=None,text_mode='all'):
  path=pathlib.Path(path);path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix(path.suffix+'.tmp')
  ws=pathlib.Path(workspace) if workspace else None
- csv_buf=io.StringIO();csv_writer=csv.writer(csv_buf)
- csv_writer.writerow(['publication','status','title','language','publication_date','filing_date','assignees','inventors','source_url','pdf_file','description_chars','retrieved_at'])
- fail_buf=io.StringIO();fail_writer=csv.writer(fail_buf)
- fail_writer.writerow(['publication','outcome','http_status','detail'])
- jsonl_buf=io.StringIO()
  added_pdfs=set()
- with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED) as zf:
-  for pub,metadata,gp,status,docs in _iter_patent_export_rows(c):
-   doc=docs[-1] if docs else {}
-   title=_meta_val(metadata,gp,('Title','title','标题','发明名称','专利名称'),'title')
-   pub_date=_meta_val(metadata,gp,('Publication Date','publication_date','公开日','公开（公告）日','公开(公告)日','公告日'),'publication_date')
-   filing_date=_meta_val(metadata,gp,('Application Date','Filing Date','filing_date','application_date','申请日'),'filing_date')
-   assignees=_meta_val(metadata,gp,('Assignee','Assignees','Applicant','Applicants','Current Assignee','申请人','当前权利人','专利权人'),'assignees')
-   inventors=_meta_val(metadata,gp,('Inventor','Inventors','发明人'),'inventors')
-   desc=doc.get('description_text','')
-   pdf_file=gp.get('pdf_file') or (doc.get('source_file') if doc.get('method')=='google_patents_pdf_text' else '')
-   csv_writer.writerow([pub,status,title,doc.get('language') or gp.get('language',''),pub_date,filing_date,assignees,inventors,doc.get('source_url') or gp.get('canonical_url',''),pdf_file,len(desc),doc.get('retrieved_at','')])
-   jsonl_buf.write(json.dumps({'publication':pub,'metadata':metadata,'status':status,'documents':docs},ensure_ascii=False)+'\n')
-   if status=='complete' and docs:
-    zf.writestr(f'patents/{pub}.txt',format_patent_txt(pub,metadata,gp,docs).encode('utf-8'))
-   else:
-    row=c.execute('SELECT outcome,http_status,detail FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',(pub,)).fetchone()
-    fail_writer.writerow([pub,*(row or ('not_attempted',None,''))])
-   if ws and pdf_file:
-    pdf_path=pathlib.Path(pdf_file)
-    pdf_path=pdf_path if pdf_path.is_absolute() else ws/pdf_path
-    if pdf_path.exists() and pdf_path.is_file() and pdf_path.name not in added_pdfs:
-     zf.write(pdf_path,arcname=f'pdf/{pdf_path.name}');added_pdfs.add(pdf_path.name)
-  zf.writestr('summary.csv',('\ufeff'+csv_buf.getvalue()).encode('utf-8'))
-  zf.writestr('failures.csv',('\ufeff'+fail_buf.getvalue()).encode('utf-8'))
-  zf.writestr('patents.jsonl',jsonl_buf.getvalue().encode('utf-8'))
+ with tempfile.TemporaryDirectory(prefix='patent-zip-') as tmpdir:
+  tmp_root=pathlib.Path(tmpdir)
+  summary_path=tmp_root/'summary.csv'
+  fail_path=tmp_root/'failures.csv'
+  jsonl_path=tmp_root/'patents.jsonl'
+  with summary_path.open('w',encoding='utf-8-sig',newline='') as sf, fail_path.open('w',encoding='utf-8-sig',newline='') as ff, jsonl_path.open('w',encoding='utf-8') as jf, zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_DEFLATED) as zf:
+   csv_writer=csv.writer(sf)
+   csv_writer.writerow(['publication','status','title','language','publication_date','filing_date','assignees','inventors','source_url','pdf_file','description_chars','retrieved_at'])
+   fail_writer=csv.writer(ff)
+   fail_writer.writerow(['publication','outcome','http_status','detail'])
+   for pub,metadata,gp,status,docs in _iter_patent_export_rows(c):
+    doc=docs[-1] if docs else {}
+    title=_meta_val(metadata,gp,('Title','title','标题','发明名称','专利名称'),'title')
+    pub_date=_meta_val(metadata,gp,('Publication Date','publication_date','公开日','公开（公告）日','公开(公告)日','公告日'),'publication_date')
+    filing_date=_meta_val(metadata,gp,('Application Date','Filing Date','filing_date','application_date','申请日'),'filing_date')
+    assignees=_meta_val(metadata,gp,('Assignee','Assignees','Applicant','Applicants','Current Assignee','申请人','当前权利人','专利权人'),'assignees')
+    inventors=_meta_val(metadata,gp,('Inventor','Inventors','发明人'),'inventors')
+    desc=render_description_text(doc,text_mode=text_mode)
+    pdf_file=gp.get('pdf_file') or (doc.get('source_file') if doc.get('method')=='google_patents_pdf_text' else '')
+    csv_writer.writerow([pub,status,title,doc.get('language') or gp.get('language',''),pub_date,filing_date,assignees,inventors,doc.get('source_url') or gp.get('canonical_url',''),pdf_file,len(desc),doc.get('retrieved_at','')])
+    jf.write(json.dumps({'publication':pub,'metadata':metadata,'status':status,'documents':docs},ensure_ascii=False)+'\n')
+    if status=='complete' and docs:
+     zf.writestr(f'patents/{pub}.txt',format_patent_txt(pub,metadata,gp,docs,text_mode=text_mode).encode('utf-8'))
+    else:
+     row=c.execute('SELECT outcome,http_status,detail FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',(pub,)).fetchone()
+     fail_writer.writerow([pub,*(row or ('not_attempted',None,''))])
+    if ws and pdf_file:
+     pdf_path=pathlib.Path(pdf_file)
+     pdf_path=pdf_path if pdf_path.is_absolute() else ws/pdf_path
+     if pdf_path.exists() and pdf_path.is_file() and pdf_path.name not in added_pdfs:
+      zf.write(pdf_path,arcname=f'pdf/{pdf_path.name}');added_pdfs.add(pdf_path.name)
+   sf.flush();ff.flush();jf.flush()
+   zf.write(summary_path,arcname='summary.csv')
+   zf.write(fail_path,arcname='failures.csv')
+   zf.write(jsonl_path,arcname='patents.jsonl')
  temp.replace(path)
 
 def merge_databases(target,sources):

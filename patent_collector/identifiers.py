@@ -34,10 +34,19 @@ def candidates(publication,metadata=None):
  return items
 
 
-def identity(raw,requested,lookup,rule,metadata,require_alias_dates=True):
+def _is_kindless_redirect(lookup,actual):
+ return bool(re.fullmatch(r'[A-Z]{2,4}\d+',lookup) and re.fullmatch(re.escape(lookup)+r'[A-Z]\d?',actual))
+
+
+def identity(raw,requested,lookup,rule,metadata,require_alias_dates=True,allow_kind_redirect=False):
  metadata=metadata or {}
  tree=html.fromstring(raw,parser=html.HTMLParser(encoding='utf-8'));canonical=tree.xpath('//link[@rel="canonical"]/@href');url=canonical[0] if canonical else '';match=re.search(r'/patent/([^/]+)',url);actual=norm(match[1]) if match else ''
- if actual!=lookup:raise ValueError('identity_publication_mismatch:'+actual)
+ effective_rule=rule
+ if actual!=lookup:
+  if allow_kind_redirect and _is_kindless_redirect(lookup,actual):
+   effective_rule='kind_code_redirect'
+  else:
+   raise ValueError('identity_publication_mismatch:'+actual)
  checks={};dates={}
  for key,itemprop,fields in [
   ('publication_date','publicationDate',('Publication Date','publication_date','公开日','公开（公告）日','公开(公告)日','公告日')),
@@ -46,16 +55,16 @@ def identity(raw,requested,lookup,rule,metadata,require_alias_dates=True):
   nodes=tree.xpath('//time[@itemprop="'+itemprop+'"]/@datetime');actualdate=nodes[0][:10] if nodes else '';expected=_first_meta(metadata,fields)[:10];dates[key]=actualdate
   if expected:
    checks[key]=bool(actualdate and actualdate==expected)
-   if lookup!=requested and not checks[key]:raise ValueError('identity_'+key+'_mismatch:'+actualdate+' != '+expected)
- if lookup!=requested and not checks and require_alias_dates:raise ValueError('identity_missing_dates_for_alias')
+   if actual!=requested and not checks[key]:raise ValueError('identity_'+key+'_mismatch:'+actualdate+' != '+expected)
+ if actual!=requested and not checks and require_alias_dates:raise ValueError('identity_missing_dates_for_alias')
  title=tree.xpath('//meta[@name="DC.title"]/@content');title=title[0] if title else ''
  expected_title=_first_meta(metadata,('Title','title','标题','发明名称','专利名称'))
- info={'requested_publication':requested,'google_publication':actual,'rule':rule,'source_url':url,'date_checks':checks,'page_dates':dates,'page_title':title,'title_exact_match':bool(title and expected_title and re.sub(r'\W','',title.lower())==re.sub(r'\W','',expected_title.lower()))}
- if lookup!=requested and not checks:info['date_verification']='not_provided'
+ info={'requested_publication':requested,'google_publication':actual,'rule':effective_rule,'source_url':url,'date_checks':checks,'page_dates':dates,'page_title':title,'title_exact_match':bool(title and expected_title and re.sub(r'\W','',title.lower())==re.sub(r'\W','',expected_title.lower()))}
+ if actual!=requested and not checks:info['date_verification']='not_provided'
  return info
 
 
-def fetch_description(publication,metadata,request,pause=None,require_alias_dates=True):
+def fetch_description(publication,metadata,request,pause=None,require_alias_dates=True,allow_kind_redirect=False):
  events=[];best=None
  for lookup,rule in candidates(publication,metadata):
   url='https://patents.google.com/patent/'+lookup+'/en'
@@ -68,9 +77,10 @@ def fetch_description(publication,metadata,request,pause=None,require_alias_date
   except Exception:
    pass
   try:
-   resolution=identity(result['body'],publication,lookup,rule,metadata,require_alias_dates=require_alias_dates);result['identifier_resolution']=resolution
-   d=parse(result['body'],lookup);d['publication']=publication
-   if lookup!=publication:d['identifier_resolution']=resolution
+   resolution=identity(result['body'],publication,lookup,rule,metadata,require_alias_dates=require_alias_dates,allow_kind_redirect=allow_kind_redirect);result['identifier_resolution']=resolution
+   resolved_pub=resolution['google_publication']
+   d=parse(result['body'],resolved_pub);d['publication']=publication
+   if resolved_pub!=publication:d['identifier_resolution']=resolution
    result['document']=d;return result
   except ValueError as e:result['error']=str(e);best=result
  if best is None:raise ValueError('No lookup candidate')

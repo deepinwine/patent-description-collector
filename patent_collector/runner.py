@@ -174,8 +174,10 @@ def collect_publications(
     max_access_pauses=3,
     retry_failures=False,
     require_alias_dates=True,
+    allow_kind_redirect=False,
     download_pdf=False,
     save_page_meta=False,
+    proxy=None,
     transport_factory=None,
     adopt_fn=None,
     stop_event=None,
@@ -190,7 +192,7 @@ def collect_publications(
 
     with process_lock(workspace):
         c = store.connect(db_path)
-        transport = transport_cls()
+        transport = transport_cls(proxy=proxy) if proxy else transport_cls()
         if adopt_fn:
             adopt_fn(c)
         ensure_task_table(c)
@@ -206,6 +208,7 @@ def collect_publications(
         )
         c.commit()
 
+        started_mono = time.monotonic()
         progress = {
             'started_at': store.now(),
             'pid': os.getpid(),
@@ -215,6 +218,7 @@ def collect_publications(
             'requested': 0,
             'newly_complete': 0,
             'errors': 0,
+            'pdfs_backfilled': 0,
             'state': 'running',
             'database': str(db_path),
         }
@@ -251,6 +255,13 @@ def collect_publications(
             progress['all_database_complete'] = c.execute(
                 "SELECT COUNT(*) FROM patents WHERE status='complete'"
             ).fetchone()[0]
+            if progress['requested'] > 0 and progress['task_remaining'] > 0:
+                elapsed = max(0.01, time.monotonic() - started_mono)
+                rate = elapsed / progress['requested']
+                progress['avg_seconds_per_item'] = round(rate, 2)
+                progress['eta_seconds'] = int(round(rate * progress['task_remaining']))
+            else:
+                progress['eta_seconds'] = 0 if progress['task_remaining'] == 0 else None
             write_json(workspace / 'progress.json', progress)
             if (workspace / '采集进度.json').exists():
                 write_json(
@@ -305,8 +316,15 @@ def collect_publications(
                         metadata,
                         transport.request,
                         require_alias_dates=require_alias_dates,
+                        allow_kind_redirect=allow_kind_redirect,
                     )
-                    result = pdf_fallback(result, pub, workspace, require_alias_dates=require_alias_dates)
+                    result = pdf_fallback(
+                        result,
+                        pub,
+                        workspace,
+                        require_alias_dates=require_alias_dates,
+                        proxy=proxy,
+                    )
                     code = result['http_status']
                     raw = result['body']
                     url = result['requested_url']
@@ -321,7 +339,7 @@ def collect_publications(
                             f.write(raw)
                         pdf_file = result.get('pdf_source_file')
                         if download_pdf and not pdf_file and result.get('identifier_resolution'):
-                            pdf_file = download_official_pdf(result, pub, workspace)
+                            pdf_file = download_official_pdf(result, pub, workspace, proxy=proxy)
                         if save_page_meta or pdf_file:
                             store.save_page_metadata(c, pub, result.get('page_metadata'), pdf_file=pdf_file)
                         d = result.get('document')
@@ -415,35 +433,90 @@ def collect_publications(
                 return False
             return True
 
+        def backfill_missing_pdfs():
+            """Download official PDFs for already-completed patents using stored pdf_url or cached HTML."""
+            if not download_pdf:
+                return True
+            for pub in active_publications:
+                if stopped():
+                    emit('stopped')
+                    return False
+                row = c.execute('SELECT status, metadata_json FROM patents WHERE publication=?', (pub,)).fetchone()
+                if not row or row[0] != 'complete':
+                    continue
+                meta = json.loads(row[1] or '{}')
+                gp = meta.get('_google_patents') or {}
+                existing_pdf = gp.get('pdf_file')
+                if existing_pdf:
+                    p = pathlib.Path(existing_pdf)
+                    p = p if p.is_absolute() else workspace / p
+                    if p.exists():
+                        continue
+                # Check if PDF already used as document source
+                doc_row = c.execute(
+                    'SELECT source_file, method FROM documents WHERE publication=? ORDER BY id DESC LIMIT 1',
+                    (pub,),
+                ).fetchone()
+                if doc_row and doc_row[1] == 'google_patents_pdf_text':
+                    p = pathlib.Path(doc_row[0])
+                    p = p if p.is_absolute() else workspace / p
+                    if p.exists():
+                        continue
+                fake_result = {'http_status': 200, 'page_metadata': gp}
+                if not gp.get('pdf_url') and doc_row and doc_row[0]:
+                    html_path = pathlib.Path(doc_row[0])
+                    html_path = html_path if html_path.is_absolute() else workspace / html_path
+                    if html_path.exists() and html_path.suffix == '.gz':
+                        try:
+                            fake_result['body'] = gzip.open(html_path, 'rb').read()
+                        except Exception:
+                            pass
+                if not gp.get('pdf_url') and not fake_result.get('body'):
+                    continue
+                progress['current_publication'] = f'{pub} (PDF)'
+                pdf_file = download_official_pdf(fake_result, pub, workspace, proxy=proxy)
+                if pdf_file:
+                    store.save_page_metadata(
+                        c,
+                        pub,
+                        {'pdf_url': fake_result.get('pdf_url')} if fake_result.get('pdf_url') else None,
+                        pdf_file=pdf_file,
+                    )
+                    c.commit()
+                    progress['pdfs_backfilled'] += 1
+                    emit('running')
+            return True
+
         try:
             emit('running')
-            success = True
-            for round_number in range(retry_rounds + 1):
-                pending = []
-                for pub in active_publications:
-                    if c.execute('SELECT status FROM patents WHERE publication=?', (pub,)).fetchone()[0] == 'complete':
-                        continue
-                    if (
-                        retry_failures
-                        and round_number == 0
-                        and not c.execute('SELECT 1 FROM attempts WHERE publication=?', (pub,)).fetchone()
-                    ):
-                        continue
-                    if round_number:
-                        last = c.execute(
-                            'SELECT outcome FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',
-                            (pub,),
-                        ).fetchone()
-                        if not last or last[0] != 'network_error':
+            success = backfill_missing_pdfs()
+            if success:
+                for round_number in range(retry_rounds + 1):
+                    pending = []
+                    for pub in active_publications:
+                        if c.execute('SELECT status FROM patents WHERE publication=?', (pub,)).fetchone()[0] == 'complete':
                             continue
-                    pending.append(pub)
-                progress['round'] = round_number + 1
-                for pub in pending:
-                    if not attempt(pub):
-                        success = False
+                        if (
+                            retry_failures
+                            and round_number == 0
+                            and not c.execute('SELECT 1 FROM attempts WHERE publication=?', (pub,)).fetchone()
+                        ):
+                            continue
+                        if round_number:
+                            last = c.execute(
+                                'SELECT outcome FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',
+                                (pub,),
+                            ).fetchone()
+                            if not last or last[0] != 'network_error':
+                                continue
+                        pending.append(pub)
+                    progress['round'] = round_number + 1
+                    for pub in pending:
+                        if not attempt(pub):
+                            success = False
+                            break
+                    if not success:
                         break
-                if not success:
-                    break
             if success:
                 emit('finished' if progress['task_remaining'] == 0 else 'finished_with_gaps')
             with (workspace / 'failures.csv').open('w', encoding='utf-8-sig', newline='') as f:

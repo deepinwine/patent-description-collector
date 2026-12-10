@@ -38,9 +38,32 @@ def parse(raw,expected):
  if len(text)<100: raise ValueError('description_too_short')
  return {'publication':expected,'language':tree.get('lang'),'source_url':url,'description_text':text,'paragraphs':paragraphs,'description_sha256':hashlib.sha256(text.encode()).hexdigest(),'source_sha256':hashlib.sha256(raw).hexdigest()}
 
-def _clean_text(nodes):
- parts=[' '.join(n.text_content().split()) for n in nodes]
- return '\n\n'.join(p for p in parts if p)
+def _extract_section_texts(nodes):
+ if not nodes:return '',''
+ clean_parts=[];orig_parts=[]
+ for node in nodes:
+  clone=copy.deepcopy(node)
+  for h in clone.xpath('.//h1|.//h2|.//h3|.//h4'):h.drop_tree()
+  src_nodes=clone.xpath('.//*[contains(concat(" ",normalize-space(@class)," ")," google-src-text ")]')
+  if src_nodes:
+   orig='\n'.join(' '.join(n.text_content().split()) for n in src_nodes if n.text_content().strip())
+   if orig:orig_parts.append(orig)
+   for n in src_nodes:n.drop_tree()
+  t=' '.join(clone.text_content().split())
+  if t:clean_parts.append(t)
+ return '\n\n'.join(clean_parts),'\n\n'.join(orig_parts)
+
+def render_description_text(doc,text_mode='all'):
+ if not doc:return ''
+ if text_mode=='all':return doc.get('description_text','')
+ paragraphs=doc.get('paragraphs') or []
+ if not paragraphs:return doc.get('description_text','')
+ key='original_text' if text_mode=='original' else 'translated_text' if text_mode=='translated' else 'text'
+ parts=[]
+ for p in paragraphs:
+  val=p.get(key) or p.get('text','')
+  if val:parts.append(val)
+ return '\n\n'.join(parts)
 
 def parse_metadata(raw):
  tree=html.fromstring(raw,parser=html.HTMLParser(encoding='utf-8'))
@@ -58,11 +81,10 @@ def parse_metadata(raw):
  assignees=[x.strip() for x in tree.xpath('//meta[@name="DC.contributor" and @scheme="assignee"]/@content') if x.strip()]
  if not assignees:
   assignees=[' '.join(n.text_content().split()) for n in tree.xpath('//dd[@itemprop="assigneeCurrent" or @itemprop="assigneeOriginal"]') if n.text_content().strip()]
- # Deduplicate preserving order
  inventors=list(dict.fromkeys(inventors))
  assignees=list(dict.fromkeys(assignees))
- abstract=_clean_text(tree.xpath('//section[@itemprop="abstract"]'))
- claims=_clean_text(tree.xpath('//section[@itemprop="claims"]'))
+ abstract,abstract_orig=_extract_section_texts(tree.xpath('//section[@itemprop="abstract"]'))
+ claims,claims_orig=_extract_section_texts(tree.xpath('//section[@itemprop="claims"]'))
  pdf_urls=tree.xpath('//meta[@name="citation_pdf_url"]/@content')
  return {
   'title':title,
@@ -74,6 +96,8 @@ def parse_metadata(raw):
   'inventors':inventors,
   'assignees':assignees,
   'abstract':abstract,
+  'abstract_original':abstract_orig,
   'claims':claims,
+  'claims_original':claims_orig,
   'pdf_url':pdf_urls[0] if pdf_urls else '',
  }

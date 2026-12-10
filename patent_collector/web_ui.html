@@ -456,6 +456,11 @@
         </label>
       </div>
 
+      <label class="field">
+        HTTP 代理（可选，留空自动读取 HTTPS_PROXY / HTTP_PROXY）
+        <input id="proxyInput" type="text" placeholder="例如：http://127.0.0.1:7890">
+      </label>
+
       <label class="checkbox-row">
         <input id="downloadPdfCheckbox" type="checkbox">
         <span>同时下载专利官方 PDF（页面提供 citation_pdf_url 时）</span>
@@ -518,6 +523,24 @@
 
         <div id="outcomeBreakdown" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;"></div>
 
+        <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px;">
+          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;">运行参数（点击「继续下载」或「仅重试失败项」时生效）</div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+            <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;">
+              间隔(秒)
+              <input id="dashDelayInput" type="number" min="0" max="120" step="0.5" value="3" style="width:76px;margin-top:0;padding:4px 6px;">
+            </label>
+            <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;">
+              代理
+              <input id="dashProxyInput" type="text" placeholder="自动读取环境变量" style="width:190px;margin-top:0;padding:4px 8px;">
+            </label>
+            <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="dashDownloadPdf" type="checkbox" style="width:auto;margin:0;">
+              <span>下载官方 PDF（支持对已完成项补下）</span>
+            </label>
+          </div>
+        </div>
+
         <div class="btn-row">
           <button id="resumeJobBtn" class="btn primary" type="button">继续下载</button>
           <button id="stopJobBtn" class="btn danger" type="button">暂停 / 停止</button>
@@ -525,7 +548,15 @@
           <button id="deleteJobBtn" class="btn" type="button">删除任务</button>
         </div>
 
-        <div class="btn-row" style="padding-top:10px;border-top:1px solid var(--border);">
+        <div class="btn-row" style="padding-top:10px;border-top:1px solid var(--border);align-items:center;">
+          <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:6px;">
+            导出正文语言：
+            <select id="exportTextMode" style="width:auto;margin-top:0;padding:5px 8px;font-size:12px;">
+              <option value="all">完整文本（含原/译）</option>
+              <option value="original">优先原文（中文/日文/韩文）</option>
+              <option value="translated">优先英文译文</option>
+            </select>
+          </label>
           <a id="dlZip" class="btn success" href="#">下载完整打包 ZIP (TXT+CSV+JSONL+PDF)</a>
           <a id="dlCsv" class="btn" href="#">导出 CSV (Excel)</a>
           <a id="dlJsonl" class="btn" href="#">导出 JSONL</a>
@@ -668,22 +699,52 @@ window.removeFile = function(idx) {
   }
 };
 
+function updateSubmitLabels() {
+  const target = document.getElementById('targetJobSelect').value;
+  document.getElementById('startBtn').textContent = target ? '追加公开号并开始下载' : '创建并开始批量下载';
+  document.getElementById('createOnlyBtn').textContent = target ? '仅追加公开号' : '仅创建任务';
+}
+
+function setUploadBusy(busy, label) {
+  ['previewBtn', 'startBtn', 'createOnlyBtn'].forEach(id => {
+    document.getElementById(id).disabled = busy;
+  });
+  if (busy && label) {
+    showAlert(label, 'info');
+  }
+}
+
+function formatEta(seconds) {
+  if (seconds === null || seconds === undefined || seconds <= 0) return '';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  if (h > 0) return `预计剩余 ${h}小时${m}分`;
+  if (m > 0) return `预计剩余 ${m}分${s}秒`;
+  return `预计剩余 ${s}秒`;
+}
+
 function buildUploadPayload(autoStart) {
   const colSel = document.getElementById('columnSelect');
   const colRow = document.getElementById('columnRow');
   const column = colRow.style.display !== 'none' ? colSel.value : '';
-  return {
+  const targetJobId = document.getElementById('targetJobSelect').value || null;
+  const base = {
     files: state.files.map(f => ({ name: f.name, content_base64: f.content_base64 })),
     text: document.getElementById('pasteText').value,
     column: column || null,
-    job_name: document.getElementById('jobName').value.trim() || null,
-    job_id: document.getElementById('targetJobSelect').value || null,
-    delay: parseFloat(document.getElementById('delayInput').value || '3'),
-    retry_rounds: parseInt(document.getElementById('retryRoundsInput').value || '2', 10),
-    download_pdf: document.getElementById('downloadPdfCheckbox').checked,
-    require_alias_dates: document.getElementById('strictDatesCheckbox').checked,
+    job_id: targetJobId,
     auto_start: autoStart,
   };
+  if (!targetJobId) {
+    base.job_name = document.getElementById('jobName').value.trim() || null;
+    base.delay = parseFloat(document.getElementById('delayInput').value || '3');
+    base.retry_rounds = parseInt(document.getElementById('retryRoundsInput').value || '2', 10);
+    base.download_pdf = document.getElementById('downloadPdfCheckbox').checked;
+    base.require_alias_dates = document.getElementById('strictDatesCheckbox').checked;
+    base.proxy = document.getElementById('proxyInput').value.trim();
+  }
+  return base;
 }
 
 async function runPreview() {
@@ -692,9 +753,10 @@ async function runPreview() {
     showAlert('请先上传文件或粘贴公开号清单', 'error');
     return;
   }
-  showAlert('');
+  setUploadBusy(true, '正在解析清单，请稍候...');
   try {
     const res = await api('/api/preview', { method: 'POST', body: JSON.stringify(payload) });
+    showAlert('');
     const colRow = document.getElementById('columnRow');
     const colSel = document.getElementById('columnSelect');
     if (res.columns && res.columns.length) {
@@ -728,6 +790,8 @@ async function runPreview() {
     box.style.display = 'block';
   } catch (err) {
     showAlert(err.message, 'error');
+  } finally {
+    setUploadBusy(false);
   }
 }
 
@@ -737,9 +801,10 @@ async function submitJob(autoStart) {
     showAlert('请先上传文件或粘贴公开号清单', 'error');
     return;
   }
-  showAlert('');
+  setUploadBusy(true, '正在导入公开号清单...');
   try {
-    const job = await api('/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
+    const endpoint = payload.job_id ? `/api/jobs/${encodeURIComponent(payload.job_id)}/append` : '/api/jobs';
+    const job = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
     state.files = [];
     renderFileChips();
     document.getElementById('pasteText').value = '';
@@ -755,6 +820,8 @@ async function submitJob(autoStart) {
     selectJob(job.job_id);
   } catch (err) {
     showAlert(err.message, 'error');
+  } finally {
+    setUploadBusy(false);
   }
 }
 
@@ -797,6 +864,7 @@ function renderTargetSelect() {
   const current = sel.value;
   sel.innerHTML = '<option value="">新建批量下载任务</option>' +
     state.jobs.map(j => `<option value="${escapeHtml(j.job_id)}" ${j.job_id === current ? 'selected' : ''}>追加到：${escapeHtml(j.job_name)} (${j.counts.complete}/${j.counts.total})</option>`).join('');
+  updateSubmitLabels();
 }
 
 function renderJobList() {
@@ -867,13 +935,21 @@ function renderDashboard(job) {
 
   const opt = job.options || {};
   document.getElementById('dashMeta').textContent =
-    `任务ID: ${job.job_id} · 间隔 ${opt.delay ?? 3}s · ${opt.download_pdf ? '含官方PDF下载' : '仅网页正文/韩文PDF补取'} · 目录: ${job.workspace}`;
+    `任务ID: ${job.job_id} · 间隔 ${opt.delay ?? 3}s · ${opt.download_pdf ? '含官方PDF下载' : '仅网页正文/韩文PDF补取'}${opt.proxy ? ' · 代理 ' + opt.proxy : ''} · 目录: ${job.workspace}`;
+
+  if (state.lastSyncedJobId !== job.job_id) {
+    state.lastSyncedJobId = job.job_id;
+    document.getElementById('dashDelayInput').value = opt.delay ?? 3;
+    document.getElementById('dashProxyInput').value = opt.proxy || '';
+    document.getElementById('dashDownloadPdf').checked = !!opt.download_pdf;
+  }
 
   const total = job.counts.total || 0;
   const complete = job.counts.complete || 0;
   const pct = total ? ((complete / total) * 100).toFixed(1) : '0.0';
   document.getElementById('progressBar').style.width = `${pct}%`;
-  document.getElementById('progressText').textContent = `${complete} / ${total} (${pct}%)`;
+  const etaStr = job.running && job.progress ? formatEta(job.progress.eta_seconds) : '';
+  document.getElementById('progressText').textContent = `${complete} / ${total} (${pct}%)${etaStr ? ' · ' + etaStr : ''}`;
   const curPub = job.progress && job.progress.current_publication && job.running
     ? `当前正在抓取: ${job.progress.current_publication}`
     : (job.progress && job.progress.error ? `错误: ${job.progress.error}` : '');
@@ -894,10 +970,19 @@ function renderDashboard(job) {
   document.getElementById('retryFailedBtn').disabled = job.running || job.counts.failed === 0;
   document.getElementById('stopJobBtn').disabled = !job.running;
   document.getElementById('deleteJobBtn').disabled = job.running;
+  document.getElementById('dashDelayInput').disabled = job.running;
+  document.getElementById('dashProxyInput').disabled = job.running;
+  document.getElementById('dashDownloadPdf').disabled = job.running;
 
-  const base = `/api/jobs/${encodeURIComponent(job.job_id)}/download`;
-  document.getElementById('dlZip').href = `${base}/zip`;
-  document.getElementById('dlCsv').href = `${base}/csv`;
+  updateDownloadLinks(job.job_id);
+}
+
+function updateDownloadLinks(jobId) {
+  if (!jobId) return;
+  const mode = encodeURIComponent(document.getElementById('exportTextMode').value || 'all');
+  const base = `/api/jobs/${encodeURIComponent(jobId)}/download`;
+  document.getElementById('dlZip').href = `${base}/zip?text_mode=${mode}`;
+  document.getElementById('dlCsv').href = `${base}/csv?text_mode=${mode}`;
   document.getElementById('dlJsonl').href = `${base}/jsonl`;
   document.getElementById('dlFailures').href = `${base}/failures`;
   document.getElementById('dlDb').href = `${base}/db`;
@@ -990,16 +1075,30 @@ dropzone.addEventListener('drop', (e) => {
   if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
 });
 
+document.getElementById('targetJobSelect').addEventListener('change', updateSubmitLabels);
+document.getElementById('exportTextMode').addEventListener('change', () => updateDownloadLinks(state.selectedJobId));
 document.getElementById('columnSelect').addEventListener('change', runPreview);
 document.getElementById('previewBtn').addEventListener('click', runPreview);
 document.getElementById('startBtn').addEventListener('click', () => submitJob(true));
 document.getElementById('createOnlyBtn').addEventListener('click', () => submitJob(false));
 document.getElementById('refreshJobsBtn').addEventListener('click', loadJobs);
 
+function collectDashStartOptions(extra = {}) {
+  return {
+    delay: parseFloat(document.getElementById('dashDelayInput').value || '3'),
+    proxy: document.getElementById('dashProxyInput').value.trim(),
+    download_pdf: document.getElementById('dashDownloadPdf').checked,
+    ...extra,
+  };
+}
+
 document.getElementById('resumeJobBtn').addEventListener('click', async () => {
   if (!state.selectedJobId) return;
   try {
-    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/start`, { method: 'POST', body: JSON.stringify({}) });
+    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/start`, {
+      method: 'POST',
+      body: JSON.stringify(collectDashStartOptions()),
+    });
     await refreshActiveJob(true);
   } catch (e) { showAlert(e.message, 'error'); }
 });
@@ -1009,7 +1108,7 @@ document.getElementById('retryFailedBtn').addEventListener('click', async () => 
   try {
     await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/start`, {
       method: 'POST',
-      body: JSON.stringify({ retry_failures: true }),
+      body: JSON.stringify(collectDashStartOptions({ retry_failures: true })),
     });
     await refreshActiveJob(true);
   } catch (e) { showAlert(e.message, 'error'); }

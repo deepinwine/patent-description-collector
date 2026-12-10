@@ -76,8 +76,11 @@ python -m patent_collector export --workspace work-custom --output work-custom/o
 常用参数：
 - `--column <列名或列序号>`：手动指定 CSV/TSV/XLSX 中的公开号列（默认自动识别）。
 - `--delay <秒>`：每件请求间隔（`batch` 默认 3 秒，`run` 默认 5 秒）。
-- `--download-pdf`：同时下载页面提供的官方专利 PDF（保存到 `workspace/pdf/`）。
+- `--proxy <URL>`：指定 HTTP 代理（如 `http://127.0.0.1:7890`）；留空时也会自动读取环境变量 `HTTPS_PROXY` / `HTTP_PROXY`。
+- `--download-pdf`：同时下载页面提供的官方专利 PDF（保存到 `workspace/pdf/`，对已完成但缺少 PDF 的专利也可自动补下）。
+- `--text-mode all|original|translated`：导出 CSV/ZIP 时选择完整文本、优先原文（如中/日/韩文）或优先英文译文。
 - `--strict-alias-dates`：对无日期列的纯号清单，默认允许韩/日编号格式自动兼容；加上此参数则强制要求日期核验。
+- `--strict-kind-code`：`batch` 默认允许无种类码公开号（如 `US7654321`）按 Google 唯一重定向解析到 `US7654321B2`；加上此参数则严格拒绝。
 
 如果需要将**自定义清单**也拆分为两台电脑的 A/B 互斥分片，`prepare` 现已同样支持 `.txt` / `.csv` / `.tsv` / `.xlsx` / `.jsonl`：
 

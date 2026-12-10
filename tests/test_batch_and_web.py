@@ -49,6 +49,7 @@ class InputLoaderTests(unittest.TestCase):
         # Comment line
         公开号
         US 2020/0123456 A1
+        US 11,234,567 B2, US 10,123,456 B1
         CN112345678A, EP3456789A1；KR1020160083794A
         https://patents.google.com/patent/JP2020123456A/en US11234567B2
         CN112345678A
@@ -57,11 +58,15 @@ class InputLoaderTests(unittest.TestCase):
         res = inputs.load_inputs(text=raw)
         self.assertEqual(
             res['publications'],
-            ['US20200123456A1', 'CN112345678A', 'EP3456789A1', 'KR1020160083794A', 'JP2020123456A', 'US11234567B2'],
+            ['US20200123456A1', 'US11234567B2', 'US10123456B1', 'CN112345678A', 'EP3456789A1', 'KR1020160083794A', 'JP2020123456A'],
         )
-        self.assertEqual(res['duplicates'], 1)
+        self.assertEqual(res['duplicates'], 2)
         self.assertEqual(len(res['invalid']), 1)
         self.assertEqual(res['invalid'][0]['value'], 'not_a_patent')
+
+    def test_legacy_xls_raises_helpful_error(self):
+        with self.assertRaisesRegex(ValueError, r'\.xls'):
+            inputs.parse_bytes(b'dummy', 'legacy.xls')
 
     def test_csv_gbk_and_headerless_and_custom_column(self):
         csv_text = '序号,公开（公告）号,标题,公开日\n1,CN112345678A,测试发明,2022-01-01\n2,US11234567B2,Test,2022-02-02\n'
@@ -141,6 +146,114 @@ class MetadataAndAliasTests(unittest.TestCase):
         )
         self.assertIsNone(bad_dates.get('document'))
         self.assertIn('identity_publication_date_mismatch', bad_dates['error'])
+
+    def test_kindless_redirect_and_bilingual_section_cleaning(self):
+        bilingual_html = (
+            '<html lang="en">'
+            '<head>'
+            '<link rel="canonical" href="https://patents.google.com/patent/CN112345678A/en">'
+            '<meta name="DC.title" content="Optical Film">'
+            '</head>'
+            '<body>'
+            '<section itemprop="abstract"><h2>Abstract</h2><p><span class="google-src-text">一种光学膜摘要。</span>An optical film abstract.</p></section>'
+            '<section itemprop="description"><p id="p-1" num="0001"><span class="google-src-text">' + ('中文说明书正文内容' * 20) + '</span>' + ('English description text ' * 20) + '</p></section>'
+            '<section itemprop="claims"><h2>Claims (1)</h2><p><span class="google-src-text">1. 一种光学膜。</span>1. An optical film.</p></section>'
+            '</body></html>'
+        ).encode('utf-8')
+        meta = parse_metadata(bilingual_html)
+        self.assertEqual(meta['abstract'], 'An optical film abstract.')
+        self.assertEqual(meta['abstract_original'], '一种光学膜摘要。')
+        self.assertEqual(meta['claims'], '1. An optical film.')
+        self.assertEqual(meta['claims_original'], '1. 一种光学膜。')
+
+        req = Mock(return_value=(0, 200, bilingual_html, ''))
+        # Without kind code -> allowed when allow_kind_redirect=True
+        ok_res = fetch_description('CN112345678', {}, req, pause=Mock(), require_alias_dates=False, allow_kind_redirect=True)
+        self.assertIsNotNone(ok_res.get('document'))
+        self.assertEqual(ok_res['document']['publication'], 'CN112345678')
+        self.assertEqual(ok_res['identifier_resolution']['google_publication'], 'CN112345678A')
+        self.assertEqual(ok_res['identifier_resolution']['rule'], 'kind_code_redirect')
+
+        # Wrong kind code (CN112345678B vs CN112345678A) MUST still be rejected
+        bad_res = fetch_description('CN112345678B', {}, req, pause=Mock(), require_alias_dates=False, allow_kind_redirect=True)
+        self.assertIsNone(bad_res.get('document'))
+        self.assertIn('identity_publication_mismatch', bad_res['error'])
+
+    def test_proxy_resolution_and_pdf_retry_and_backfill(self):
+        import os
+        from patent_collector import network, pdf_text, runner
+
+        with patch.dict(os.environ, {'HTTPS_PROXY': 'http://127.0.0.1:7890', 'NO_PROXY': ''}, clear=False):
+            self.assertEqual(network.resolve_proxy(), 'http://127.0.0.1:7890')
+            conn = network._make_https_connection()
+            self.assertEqual((conn.host, conn.port), ('127.0.0.1', 7890))
+            self.assertEqual(conn._tunnel_host, 'patents.google.com')
+            self.assertEqual(conn._tunnel_port, 443)
+
+        with patch.dict(os.environ, {'HTTPS_PROXY': 'http://127.0.0.1:7890', 'NO_PROXY': 'google.com'}, clear=False):
+            self.assertIsNone(network.resolve_proxy())
+
+        # PDF fetch retry: fails once with URLError, succeeds on attempt 2
+        good_resp = Mock()
+        good_resp.__enter__ = Mock(return_value=good_resp)
+        good_resp.__exit__ = Mock(return_value=False)
+        good_resp.read.return_value = b'%PDF-1.4\nhello world'
+        fake_opener = Mock()
+        fake_opener.open.side_effect = [urllib.error.URLError('transient'), good_resp]
+        raw = pdf_text.fetch_pdf_bytes(
+            'https://patentimages.storage.googleapis.com/a/b/US1.pdf',
+            retries=3,
+            pause=Mock(),
+            opener=fake_opener,
+        )
+        self.assertTrue(raw.startswith(b'%PDF'))
+        self.assertEqual(fake_opener.open.call_count, 2)
+
+        # PDF backfill for an already-completed patent without re-fetching HTML
+        with tempfile.TemporaryDirectory() as d:
+            ws = pathlib.Path(d)
+            raw_html = make_patent_html('US7777777B2', title='Backfill Test')
+            client = Mock()
+            client.request.return_value = (0, 200, raw_html, '')
+            info = runner.init_custom_workspace(ws, [('US7777777B2', 'list.txt', 1, {})])
+            rc = runner.collect_publications(
+                workspace=ws,
+                db_path=info['database'],
+                publications=['US7777777B2'],
+                active_publications=['US7777777B2'],
+                task_name='ALL',
+                dataset_id=info['dataset_id'],
+                delay=0,
+                retry_rounds=0,
+                download_pdf=False,
+                save_page_meta=True,
+                transport_factory=lambda: client,
+                quiet=True,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(client.request.call_count, 1)
+
+            # Second run with download_pdf=True backfills PDF without calling HTML transport again!
+            client2 = Mock()
+            with patch.object(pdf_text, 'fetch_pdf_bytes', return_value=b'%PDF-1.4\nbackfilled') as mock_pdf:
+                rc2 = runner.collect_publications(
+                    workspace=ws,
+                    db_path=info['database'],
+                    publications=['US7777777B2'],
+                    active_publications=['US7777777B2'],
+                    task_name='ALL',
+                    dataset_id=info['dataset_id'],
+                    delay=0,
+                    retry_rounds=0,
+                    download_pdf=True,
+                    save_page_meta=True,
+                    transport_factory=lambda: client2,
+                    quiet=True,
+                )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(client2.request.call_count, 0)
+            self.assertEqual(mock_pdf.call_count, 1)
+            self.assertEqual(len(list((ws / 'pdf').glob('*.pdf'))), 1)
 
 
 class BatchCliAndExportTests(unittest.TestCase):
@@ -277,7 +390,7 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(preview['unique_publications'], 2)
                 self.assertEqual(preview['duplicates'], 1)
 
-                # 3. Create job and auto-start
+                # 3. Create job with custom options (delay=0.25, download_pdf=False) and auto-start
                 st, created = req_json(
                     'POST',
                     '/api/jobs',
@@ -285,7 +398,7 @@ class WebServerTests(unittest.TestCase):
                         'files': files_payload,
                         'text': 'CN2020202A',
                         'job_name': '测试批次',
-                        'delay': 0,
+                        'delay': 0.25,
                         'retry_rounds': 0,
                         'auto_start': True,
                     },
@@ -312,13 +425,13 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(detail['status'], 'complete')
                 self.assertEqual(len(detail['documents']), 1)
 
-                # 6. Test downloads (ZIP, CSV, JSONL, DB)
-                with urllib.request.urlopen(f'{base}/api/jobs/{job_id}/download/zip', timeout=10) as resp:
+                # 6. Test downloads (ZIP with text_mode, CSV, JSONL, DB)
+                with urllib.request.urlopen(f'{base}/api/jobs/{job_id}/download/zip?text_mode=original', timeout=10) as resp:
                     zf = zipfile.ZipFile(io.BytesIO(resp.read()))
                     self.assertIn('patents/US1010101B2.txt', zf.namelist())
                     self.assertIn('patents/CN2020202A.txt', zf.namelist())
 
-                with urllib.request.urlopen(f'{base}/api/jobs/{job_id}/download/csv', timeout=10) as resp:
+                with urllib.request.urlopen(f'{base}/api/jobs/{job_id}/download/csv?text_mode=translated', timeout=10) as resp:
                     csv_data = resp.read().decode('utf-8-sig')
                     self.assertIn('US1010101B2', csv_data)
                     self.assertIn('CN2020202A', csv_data)
@@ -331,9 +444,10 @@ class WebServerTests(unittest.TestCase):
                     raw_db = resp.read()
                     self.assertTrue(raw_db.startswith(b'SQLite format 3\x00'))
 
-                # 7. Append another publication and resume
+                # 7. Append another publication and verify original delay (0.25) is preserved!
                 _, appended = req_json('POST', f'/api/jobs/{job_id}/append', {'text': 'EP3030303A1', 'auto_start': True})
                 self.assertEqual(appended['counts']['total'], 3)
+                self.assertAlmostEqual(appended['options']['delay'], 0.25)
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     _, job = req_json('GET', f'/api/jobs/{job_id}')

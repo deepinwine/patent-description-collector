@@ -37,3 +37,43 @@ def parse(raw,expected):
  text='\n\n'.join(p['text'] for p in paragraphs)
  if len(text)<100: raise ValueError('description_too_short')
  return {'publication':expected,'language':tree.get('lang'),'source_url':url,'description_text':text,'paragraphs':paragraphs,'description_sha256':hashlib.sha256(text.encode()).hexdigest(),'source_sha256':hashlib.sha256(raw).hexdigest()}
+
+def _clean_text(nodes):
+ parts=[' '.join(n.text_content().split()) for n in nodes]
+ return '\n\n'.join(p for p in parts if p)
+
+def parse_metadata(raw):
+ tree=html.fromstring(raw,parser=html.HTMLParser(encoding='utf-8'))
+ canonical=tree.xpath('//link[@rel="canonical"]/@href')
+ title_nodes=tree.xpath('//meta[@name="DC.title"]/@content')
+ if not title_nodes:
+  title_nodes=[' '.join(n.text_content().split()) for n in tree.xpath('//*[@itemprop="title"]')]
+ title=' '.join(title_nodes[0].split()) if title_nodes and title_nodes[0] else ''
+ pub_date=tree.xpath('//time[@itemprop="publicationDate"]/@datetime')
+ filing_date=tree.xpath('//time[@itemprop="filingDate"]/@datetime')
+ app_num=tree.xpath('//*[@itemprop="applicationNumber"]')
+ inventors=[x.strip() for x in tree.xpath('//meta[@name="DC.contributor" and @scheme="inventor"]/@content') if x.strip()]
+ if not inventors:
+  inventors=[' '.join(n.text_content().split()) for n in tree.xpath('//dd[@itemprop="inventor"]') if n.text_content().strip()]
+ assignees=[x.strip() for x in tree.xpath('//meta[@name="DC.contributor" and @scheme="assignee"]/@content') if x.strip()]
+ if not assignees:
+  assignees=[' '.join(n.text_content().split()) for n in tree.xpath('//dd[@itemprop="assigneeCurrent" or @itemprop="assigneeOriginal"]') if n.text_content().strip()]
+ # Deduplicate preserving order
+ inventors=list(dict.fromkeys(inventors))
+ assignees=list(dict.fromkeys(assignees))
+ abstract=_clean_text(tree.xpath('//section[@itemprop="abstract"]'))
+ claims=_clean_text(tree.xpath('//section[@itemprop="claims"]'))
+ pdf_urls=tree.xpath('//meta[@name="citation_pdf_url"]/@content')
+ return {
+  'title':title,
+  'language':tree.get('lang') or '',
+  'canonical_url':canonical[0] if canonical else '',
+  'publication_date':pub_date[0][:10] if pub_date else '',
+  'filing_date':filing_date[0][:10] if filing_date else '',
+  'application_number':' '.join(app_num[0].text_content().split()) if app_num else '',
+  'inventors':inventors,
+  'assignees':assignees,
+  'abstract':abstract,
+  'claims':claims,
+  'pdf_url':pdf_urls[0] if pdf_urls else '',
+ }

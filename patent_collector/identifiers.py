@@ -1,8 +1,16 @@
 """Country-specific identifier spellings, verified against the returned record."""
 import re
 from lxml import html
-from .parser import norm,parse
+from .parser import norm,parse,parse_metadata
 from .network import retrieve
+
+
+def _first_meta(metadata,keys):
+ if not metadata:return ''
+ for k in keys:
+  v=metadata.get(k)
+  if v is not None and str(v).strip():return str(v).strip()
+ return ''
 
 
 def candidates(publication,metadata=None):
@@ -26,21 +34,28 @@ def candidates(publication,metadata=None):
  return items
 
 
-def identity(raw,requested,lookup,rule,metadata):
+def identity(raw,requested,lookup,rule,metadata,require_alias_dates=True):
+ metadata=metadata or {}
  tree=html.fromstring(raw,parser=html.HTMLParser(encoding='utf-8'));canonical=tree.xpath('//link[@rel="canonical"]/@href');url=canonical[0] if canonical else '';match=re.search(r'/patent/([^/]+)',url);actual=norm(match[1]) if match else ''
  if actual!=lookup:raise ValueError('identity_publication_mismatch:'+actual)
  checks={};dates={}
- for key,itemprop,field in [('publication_date','publicationDate','Publication Date'),('filing_date','filingDate','Application Date')]:
-  nodes=tree.xpath('//time[@itemprop="'+itemprop+'"]/@datetime');actualdate=nodes[0][:10] if nodes else '';expected=str(metadata.get(field) or '')[:10];dates[key]=actualdate
+ for key,itemprop,fields in [
+  ('publication_date','publicationDate',('Publication Date','publication_date','公开日','公开（公告）日','公开(公告)日','公告日')),
+  ('filing_date','filingDate',('Application Date','Filing Date','filing_date','application_date','申请日')),
+ ]:
+  nodes=tree.xpath('//time[@itemprop="'+itemprop+'"]/@datetime');actualdate=nodes[0][:10] if nodes else '';expected=_first_meta(metadata,fields)[:10];dates[key]=actualdate
   if expected:
    checks[key]=bool(actualdate and actualdate==expected)
    if lookup!=requested and not checks[key]:raise ValueError('identity_'+key+'_mismatch:'+actualdate+' != '+expected)
- if lookup!=requested and not checks:raise ValueError('identity_missing_dates_for_alias')
+ if lookup!=requested and not checks and require_alias_dates:raise ValueError('identity_missing_dates_for_alias')
  title=tree.xpath('//meta[@name="DC.title"]/@content');title=title[0] if title else ''
- return {'requested_publication':requested,'google_publication':actual,'rule':rule,'source_url':url,'date_checks':checks,'page_dates':dates,'page_title':title,'title_exact_match':bool(title and re.sub(r'\W','',title.lower())==re.sub(r'\W','',str(metadata.get('Title','')).lower()))}
+ expected_title=_first_meta(metadata,('Title','title','标题','发明名称','专利名称'))
+ info={'requested_publication':requested,'google_publication':actual,'rule':rule,'source_url':url,'date_checks':checks,'page_dates':dates,'page_title':title,'title_exact_match':bool(title and expected_title and re.sub(r'\W','',title.lower())==re.sub(r'\W','',expected_title.lower()))}
+ if lookup!=requested and not checks:info['date_verification']='not_provided'
+ return info
 
 
-def fetch_description(publication,metadata,request,pause=None):
+def fetch_description(publication,metadata,request,pause=None,require_alias_dates=True):
  events=[];best=None
  for lookup,rule in candidates(publication,metadata):
   url='https://patents.google.com/patent/'+lookup+'/en'
@@ -49,7 +64,11 @@ def fetch_description(publication,metadata,request,pause=None):
    if best is None:best=result
    continue
   try:
-   resolution=identity(result['body'],publication,lookup,rule,metadata);result['identifier_resolution']=resolution
+   result['page_metadata']=parse_metadata(result['body'])
+  except Exception:
+   pass
+  try:
+   resolution=identity(result['body'],publication,lookup,rule,metadata,require_alias_dates=require_alias_dates);result['identifier_resolution']=resolution
    d=parse(result['body'],lookup);d['publication']=publication
    if lookup!=publication:d['identifier_resolution']=resolution
    result['document']=d;return result

@@ -1,0 +1,468 @@
+"""Reusable resumable patent collection runner for both fixed-manifest and arbitrary lists."""
+import contextlib
+import csv
+import gzip
+import hashlib
+import json
+import os
+import pathlib
+import time
+from . import store, tasks
+from .identifiers import fetch_description
+from .network import AccessLimited, NetworkFailure, PersistentHTTP
+from .pdf_text import download_official_pdf, fallback as pdf_fallback
+
+
+def write_json(path, data):
+    path = pathlib.Path(path)
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temp.replace(path)
+
+
+@contextlib.contextmanager
+def process_lock(workspace):
+    workspace = pathlib.Path(workspace)
+    workspace.mkdir(parents=True, exist_ok=True)
+    path = workspace / 'collector.lock'
+    with path.open('a+b') as f:
+        f.seek(0)
+        f.write(b'0')
+        f.flush()
+        f.seek(0)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            raise RuntimeError('A collector is already running in this workspace') from e
+        try:
+            yield
+        finally:
+            f.seek(0)
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def ensure_task_table(c):
+    c.executescript(
+        'CREATE TABLE IF NOT EXISTS task_members(task TEXT,position INTEGER,publication TEXT,PRIMARY KEY(task,publication));'
+        'CREATE INDEX IF NOT EXISTS task_member_pub ON task_members(publication);'
+    )
+
+
+def init_custom_workspace(workspace, records, db=None, job_name=None, task_name='ALL'):
+    """Initialize or append arbitrary publication records into a custom workspace SQLite database."""
+    workspace = pathlib.Path(workspace).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    db_path = pathlib.Path(db).resolve() if db else workspace / 'patents.sqlite3'
+    c = store.connect(db_path)
+    try:
+        ensure_task_table(c)
+        mode_row = c.execute("SELECT value FROM settings WHERE key='mode'").fetchone()
+        assigned_row = c.execute("SELECT value FROM settings WHERE key='assigned_task'").fetchone()
+        if mode_row and mode_row[0] != 'custom':
+            raise ValueError('Workspace belongs to a fixed-manifest dataset; use a separate workspace for custom lists')
+        if not mode_row and assigned_row and assigned_row[0] in ('A', 'B'):
+            raise ValueError('Workspace belongs to a fixed A/B shard; use a separate workspace for custom lists')
+
+        existing_pubs = {
+            r[0] for r in c.execute('SELECT publication FROM task_members WHERE task=?', (task_name,))
+        }
+        max_pos = c.execute(
+            'SELECT COALESCE(MAX(position), 0) FROM task_members WHERE task=?',
+            (task_name,),
+        ).fetchone()[0]
+
+        added = 0
+        with c:
+            for pub, source_file, source_row, metadata in records:
+                meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+                cur = c.execute(
+                    'INSERT OR IGNORE INTO patents(publication,metadata_json) VALUES(?,?)',
+                    (pub, meta_json),
+                )
+                if cur.rowcount == 0 and metadata:
+                    old = c.execute('SELECT metadata_json FROM patents WHERE publication=?', (pub,)).fetchone()
+                    if old and old[0] in ('', '{}'):
+                        c.execute('UPDATE patents SET metadata_json=? WHERE publication=?', (meta_json, pub))
+                c.execute(
+                    'INSERT OR IGNORE INTO inputs(publication,source_file,source_row) VALUES(?,?,?)',
+                    (pub, str(source_file), int(source_row)),
+                )
+                if pub not in existing_pubs:
+                    max_pos += 1
+                    c.execute(
+                        'INSERT OR IGNORE INTO task_members(task,position,publication) VALUES(?,?,?)',
+                        (task_name, max_pos, pub),
+                    )
+                    existing_pubs.add(pub)
+                    added += 1
+
+            all_pubs = [
+                r[0]
+                for r in c.execute(
+                    'SELECT publication FROM task_members WHERE task=? ORDER BY position',
+                    (task_name,),
+                )
+            ]
+            if not all_pubs:
+                raise ValueError('No valid publication numbers provided')
+            dataset_id = tasks.task_digest(all_pubs)
+            now = store.now()
+            c.execute("INSERT OR REPLACE INTO settings VALUES('mode','custom')")
+            c.execute("INSERT OR REPLACE INTO settings VALUES('assigned_task',?)", (task_name,))
+            c.execute("INSERT OR REPLACE INTO settings VALUES('dataset_id',?)", (dataset_id,))
+            c.execute("INSERT OR IGNORE INTO settings VALUES('created_at',?)", (now,))
+            c.execute("INSERT OR REPLACE INTO settings VALUES('updated_at',?)", (now,))
+            if job_name:
+                c.execute("INSERT OR REPLACE INTO settings VALUES('job_name',?)", (str(job_name),))
+
+        return {
+            'workspace': str(workspace),
+            'database': str(db_path),
+            'added': added,
+            'total_publications': len(all_pubs),
+            'dataset_id': dataset_id,
+            'publications': all_pubs,
+        }
+    finally:
+        c.close()
+
+
+def load_custom_publications(db_path, task_name='ALL'):
+    c = store.connect(db_path)
+    try:
+        ensure_task_table(c)
+        pubs = [
+            r[0]
+            for r in c.execute(
+                'SELECT publication FROM task_members WHERE task=? ORDER BY position',
+                (task_name,),
+            )
+        ]
+        if not pubs:
+            pubs = [r[0] for r in c.execute('SELECT publication FROM patents ORDER BY rowid')]
+        dataset_row = c.execute("SELECT value FROM settings WHERE key='dataset_id'").fetchone()
+        dataset_id = dataset_row[0] if dataset_row else (tasks.task_digest(pubs) if pubs else '')
+        return pubs, dataset_id
+    finally:
+        c.close()
+
+
+def collect_publications(
+    workspace,
+    db_path,
+    publications,
+    active_publications,
+    task_name,
+    dataset_id,
+    *,
+    delay=5.0,
+    limit=0,
+    retry_rounds=2,
+    network_pause=300,
+    max_network_pauses=12,
+    access_pause=1800,
+    max_access_pauses=3,
+    retry_failures=False,
+    require_alias_dates=True,
+    download_pdf=False,
+    save_page_meta=False,
+    transport_factory=None,
+    adopt_fn=None,
+    stop_event=None,
+    on_progress=None,
+    quiet=False,
+):
+    """Run the resumable patent description collection loop."""
+    workspace = pathlib.Path(workspace).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    db_path = pathlib.Path(db_path).resolve()
+    transport_cls = transport_factory or PersistentHTTP
+
+    with process_lock(workspace):
+        c = store.connect(db_path)
+        transport = transport_cls()
+        if adopt_fn:
+            adopt_fn(c)
+        ensure_task_table(c)
+        assigned = c.execute("SELECT value FROM settings WHERE key='assigned_task'").fetchone()
+        if assigned and assigned[0] != task_name:
+            transport.close()
+            c.close()
+            raise ValueError('Use a separate workspace for a different task')
+        c.execute("INSERT OR REPLACE INTO settings VALUES('assigned_task',?)", (task_name,))
+        c.executemany(
+            'INSERT OR IGNORE INTO task_members VALUES(?,?,?)',
+            ((task_name, i, p) for i, p in enumerate(publications, 1)),
+        )
+        c.commit()
+
+        progress = {
+            'started_at': store.now(),
+            'pid': os.getpid(),
+            'task': task_name,
+            'dataset_id': dataset_id,
+            'task_total': len(publications),
+            'requested': 0,
+            'newly_complete': 0,
+            'errors': 0,
+            'state': 'running',
+            'database': str(db_path),
+        }
+        network_streak = 0
+        network_pauses = 0
+        access_pauses = 0
+        processed_limit = 0
+
+        def stopped():
+            if stop_event is not None and stop_event.is_set():
+                return True
+            return (workspace / 'STOP').exists() or (workspace / '停止采集.flag').exists()
+
+        def sleep_interruptible(seconds):
+            if seconds <= 0:
+                return True
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                if stopped():
+                    return False
+                time.sleep(min(0.5, max(0.0, until - time.monotonic())))
+            return True
+
+        def emit(state=None, **extra):
+            if state:
+                progress['state'] = state
+            progress.update(extra)
+            progress['updated_at'] = store.now()
+            progress['task_complete'] = c.execute(
+                "SELECT COUNT(*) FROM task_members t JOIN patents p ON p.publication=t.publication WHERE t.task=? AND p.status='complete'",
+                (task_name,),
+            ).fetchone()[0]
+            progress['task_remaining'] = len(publications) - progress['task_complete']
+            progress['all_database_complete'] = c.execute(
+                "SELECT COUNT(*) FROM patents WHERE status='complete'"
+            ).fetchone()[0]
+            write_json(workspace / 'progress.json', progress)
+            if (workspace / '采集进度.json').exists():
+                write_json(
+                    workspace / '采集进度.json',
+                    {
+                        'updated_at': progress['updated_at'],
+                        'total_patents': c.execute('SELECT COUNT(*) FROM patents').fetchone()[0],
+                        'status': dict(c.execute('SELECT status,COUNT(*) FROM patents GROUP BY status')),
+                        'documents': c.execute('SELECT COUNT(*) FROM documents').fetchone()[0],
+                        'run': progress,
+                    },
+                )
+            if (workspace / '全量运行状态.json').exists():
+                write_json(
+                    workspace / '全量运行状态.json',
+                    {
+                        'updated_at': progress['updated_at'],
+                        'pid': os.getpid(),
+                        'state': progress['state'],
+                        'task': task_name,
+                    },
+                )
+            if on_progress:
+                on_progress(dict(progress))
+            if not quiet:
+                print(json.dumps(progress, ensure_ascii=False), flush=True)
+
+        def wait(seconds, state):
+            emit(state, retry_after_seconds=seconds)
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                if stopped():
+                    return False
+                time.sleep(min(1.0, max(0.0, until - time.monotonic())))
+            emit('running')
+            return True
+
+        def attempt(pub):
+            nonlocal network_streak, network_pauses, access_pauses, processed_limit
+            url = 'https://patents.google.com/patent/' + pub + '/en'
+            progress['current_publication'] = pub
+            while True:
+                if stopped():
+                    emit('stopped')
+                    return False
+                try:
+                    metadata = json.loads(
+                        c.execute('SELECT metadata_json FROM patents WHERE publication=?', (pub,)).fetchone()[0]
+                    )
+                    result = fetch_description(
+                        pub,
+                        metadata,
+                        transport.request,
+                        require_alias_dates=require_alias_dates,
+                    )
+                    result = pdf_fallback(result, pub, workspace, require_alias_dates=require_alias_dates)
+                    code = result['http_status']
+                    raw = result['body']
+                    url = result['requested_url']
+                    if code != 200:
+                        outcome = 'not_found' if code == 404 else 'http_error'
+                        detail = json.dumps(result['events'])
+                    else:
+                        name = 'html/' + pub + '.' + hashlib.sha256(raw).hexdigest() + '.html.gz'
+                        local = workspace / name
+                        local.parent.mkdir(exist_ok=True)
+                        with gzip.open(local, 'wb') as f:
+                            f.write(raw)
+                        pdf_file = result.get('pdf_source_file')
+                        if download_pdf and not pdf_file and result.get('identifier_resolution'):
+                            pdf_file = download_official_pdf(result, pub, workspace)
+                        if save_page_meta or pdf_file:
+                            store.save_page_metadata(c, pub, result.get('page_metadata'), pdf_file=pdf_file)
+                        d = result.get('document')
+                        if d:
+                            store.save_document(
+                                c,
+                                d,
+                                result.get('pdf_source_file', name)
+                                if result.get('document_method') == 'google_patents_pdf_text'
+                                else name,
+                                result.get('document_method', 'google_patents_http_keepalive'),
+                            )
+                            outcome = 'complete'
+                            detail = json.dumps(
+                                {
+                                    'events': result['events'],
+                                    'characters': len(d['description_text']),
+                                    'paragraphs': len(d['paragraphs']),
+                                    'identifier_resolution': result.get('identifier_resolution'),
+                                    **({'pdf_file': pdf_file} if pdf_file else {}),
+                                },
+                                ensure_ascii=False,
+                            )
+                            progress['newly_complete'] += 1
+                        else:
+                            reason = result.get('error', 'no_description')
+                            outcome = (
+                                'no_description'
+                                if reason in ('no_description', 'description_too_short', 'description_placeholder')
+                                else 'identity_mismatch'
+                                if reason.startswith(('identity', 'publication_mismatch'))
+                                else 'parse_error'
+                            )
+                            detail = json.dumps(
+                                {
+                                    'reason': reason,
+                                    'events': result['events'],
+                                    'identifier_resolution': result.get('identifier_resolution'),
+                                    'pdf_url': result.get('pdf_url'),
+                                    'pdf_error': result.get('pdf_error'),
+                                    **({'pdf_file': pdf_file} if pdf_file else {}),
+                                },
+                                ensure_ascii=False,
+                            )
+                    break
+                except AccessLimited as e:
+                    c.execute(
+                        'INSERT INTO attempts(publication,attempted_at,url,outcome,detail) VALUES(?,?,?,?,?)',
+                        (pub, store.now(), url, 'blocked', str(e)),
+                    )
+                    c.commit()
+                    access_pauses += 1
+                    transport.close()
+                    if access_pauses >= max_access_pauses:
+                        emit('paused_access_limit')
+                        return False
+                    if not wait(access_pause * access_pauses, 'waiting_access_limit'):
+                        emit('stopped')
+                        return False
+                except NetworkFailure as e:
+                    outcome = 'network_error'
+                    detail = str(e)
+                    code = None
+                    break
+
+            c.execute(
+                'INSERT INTO attempts(publication,attempted_at,url,http_status,outcome,detail) VALUES(?,?,?,?,?,?)',
+                (pub, store.now(), url, code, outcome, detail),
+            )
+            c.commit()
+            progress['requested'] += 1
+            processed_limit += 1
+            progress['errors'] += int(outcome != 'complete')
+            network_streak = network_streak + 1 if outcome == 'network_error' else 0
+            emit('running')
+            if network_streak >= 5:
+                network_pauses += 1
+                network_streak = 0
+                transport.close()
+                if network_pauses >= max_network_pauses:
+                    emit('paused_network_failure')
+                    return False
+                if not wait(network_pause, 'waiting_network'):
+                    emit('stopped')
+                    return False
+            if limit and processed_limit >= limit:
+                emit('limit_reached')
+                return False
+            if delay > 0 and not sleep_interruptible(delay):
+                emit('stopped')
+                return False
+            return True
+
+        try:
+            emit('running')
+            success = True
+            for round_number in range(retry_rounds + 1):
+                pending = []
+                for pub in active_publications:
+                    if c.execute('SELECT status FROM patents WHERE publication=?', (pub,)).fetchone()[0] == 'complete':
+                        continue
+                    if (
+                        retry_failures
+                        and round_number == 0
+                        and not c.execute('SELECT 1 FROM attempts WHERE publication=?', (pub,)).fetchone()
+                    ):
+                        continue
+                    if round_number:
+                        last = c.execute(
+                            'SELECT outcome FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',
+                            (pub,),
+                        ).fetchone()
+                        if not last or last[0] != 'network_error':
+                            continue
+                    pending.append(pub)
+                progress['round'] = round_number + 1
+                for pub in pending:
+                    if not attempt(pub):
+                        success = False
+                        break
+                if not success:
+                    break
+            if success:
+                emit('finished' if progress['task_remaining'] == 0 else 'finished_with_gaps')
+            with (workspace / 'failures.csv').open('w', encoding='utf-8-sig', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow(['publication', 'outcome', 'http_status', 'detail'])
+                for pub in active_publications:
+                    if c.execute('SELECT status FROM patents WHERE publication=?', (pub,)).fetchone()[0] != 'complete':
+                        row = c.execute(
+                            'SELECT outcome,http_status,detail FROM attempts WHERE publication=? ORDER BY id DESC LIMIT 1',
+                            (pub,),
+                        ).fetchone()
+                        writer.writerow([pub, *(row or ('not_attempted', None, ''))])
+            return 0 if progress['state'] in ('finished', 'finished_with_gaps', 'limit_reached') else 2
+        except KeyboardInterrupt:
+            emit('stopped')
+            return 2
+        except Exception as e:
+            emit('failed', error=str(e))
+            raise
+        finally:
+            transport.close()
+            c.close()

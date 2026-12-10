@@ -1,2 +1,2 @@
-"""Resumable public patent description collection."""
-__version__ = '1.1.0'
+"""Resumable public patent description collection (arbitrary lists & sharded mode)."""
+__version__ = '2.0.0'

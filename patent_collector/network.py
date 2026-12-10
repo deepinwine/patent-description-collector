@@ -10,16 +10,27 @@ class PersistentHTTP:
   if self.connection:self.connection.close()
   self.connection=None
  def request(self,url):
-  parsed=urllib.parse.urlsplit(url)
-  if parsed.scheme!='https' or parsed.hostname!='patents.google.com':raise ValueError('Unexpected source URL')
-  try:
-   if self.connection is None:self.connection=self.factory()
-   self.connection.request('GET',parsed.path+('?' + parsed.query if parsed.query else ''),headers={'User-Agent':'Mozilla/5.0','Connection':'keep-alive'})
-   response=self.connection.getresponse();body=response.read();status=response.status
-   if response.will_close:self.close()
-   return 0,status,body,''
-  except (OSError,http.client.HTTPException) as e:
-   self.close();return (35 if isinstance(e,ssl.SSLError) else 28 if isinstance(e,TimeoutError) else 56),0,b'',str(e)[:1000]
+  current_url=url
+  for _ in range(4):
+   parsed=urllib.parse.urlsplit(current_url)
+   if parsed.scheme!='https' or parsed.hostname!='patents.google.com':raise ValueError('Unexpected source URL')
+   try:
+    if self.connection is None:self.connection=self.factory()
+    self.connection.request('GET',parsed.path+('?' + parsed.query if parsed.query else ''),headers={'User-Agent':'Mozilla/5.0','Connection':'keep-alive'})
+    response=self.connection.getresponse();body=response.read();status=response.status
+    if response.will_close:self.close()
+    if status in (301,302,303,307,308):
+     location=response.getheader('Location') if hasattr(response,'getheader') else None
+     if location:
+      next_url=urllib.parse.urljoin(current_url,location)
+      next_parsed=urllib.parse.urlsplit(next_url)
+      if next_parsed.scheme=='https' and next_parsed.hostname=='patents.google.com':
+       current_url=next_url
+       continue
+    return 0,status,body,''
+   except (OSError,http.client.HTTPException) as e:
+    self.close();return (35 if isinstance(e,ssl.SSLError) else 28 if isinstance(e,TimeoutError) else 56),0,b'',str(e)[:1000]
+  return 0,status,body,''
 
 def curl_request(url):
  with tempfile.TemporaryDirectory(prefix='ocf-fetch-') as temp:

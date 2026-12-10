@@ -29,15 +29,28 @@ def iter_excel(sources):
     yield pub,path.name,line,metadata
   finally:wb.close()
 
-def prepare(sources,output):
+def iter_source_files(sources,column=None):
+ from .inputs import parse_file
+ for path in sorted(map(pathlib.Path,sources)):
+  if path.suffix.lower() in ('.xlsx','.xlsm') and column is None:
+   try:
+    yield from iter_excel([path]);continue
+   except ValueError:
+    pass
+  parsed=parse_file(path,column=column)
+  for rec in parsed['records']:
+   yield rec
+
+def prepare(sources,output,column=None):
  root=pathlib.Path(output);root.mkdir(parents=True,exist_ok=True);(root/'tasks').mkdir(exist_ok=True)
  pubs=[];seen=set();rowcount=0
  with (root/'master.csv').open('w',encoding='utf-8',newline='') as f:
   writer=csv.writer(f,lineterminator="\n");writer.writerow(['global_index','publication','source_file','source_row'])
-  for pub,file,row,meta in iter_excel(sources):
+  for pub,file,row,meta in iter_source_files(sources,column=column):
    rowcount+=1
    if pub in seen:continue
    seen.add(pub);pubs.append(pub);writer.writerow([len(pubs),pub,file,row])
+ if not pubs:raise ValueError('No valid publication numbers found in source files')
  a,b=split_publications(pubs);manifest={'version':1,'dataset_id':task_digest(pubs),'unique_publications':len(pubs),'input_rows':rowcount,'master_file':'master.csv','sources':[],'tasks':{}}
  for p in sorted(map(pathlib.Path,sources)):
   manifest['sources'].append({'file':p.name,'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size})
@@ -65,4 +78,4 @@ def iter_records(manifest,root,sources):
    for line in f:
     row=json.loads(line);count+=1;yield row['publication'],row['source_file'],row['source_row'],row['data']
   if count!=archive['rows']:raise ValueError('Metadata archive row count mismatch')
- else:yield from iter_excel([pathlib.Path(sources)/e['file'] for e in manifest['sources']])
+ else:yield from iter_source_files([pathlib.Path(sources)/e['file'] for e in manifest['sources']])

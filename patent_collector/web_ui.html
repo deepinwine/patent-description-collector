@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>专利公开号批量下载工具 · Patent Batch Collector</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --text: #182230;
+    --muted: #5c6b7f;
+    --border: #dfe5ef;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --success: #059669;
+    --warning: #d97706;
+    --danger: #dc2626;
+    --soft: #eef2ff;
+    --radius: 12px;
+    --shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .brand .sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .layout {
+    max-width: 1400px;
+    margin: 20px auto;
+    padding: 0 20px 40px;
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 1024px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dropzone {
+    border: 2px dashed #b9c7dc;
+    border-radius: 10px;
+    padding: 20px 16px;
+    text-align: center;
+    background: #f9fbff;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .dropzone:hover, .dropzone.dragover {
+    border-color: var(--primary);
+    background: var(--soft);
+  }
+  .dropzone p {
+    margin: 4px 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .dropzone strong {
+    color: var(--primary);
+  }
+  .file-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #eff4ff;
+    color: #1e40af;
+    border: 1px solid #c7d7fe;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+  }
+  .chip button {
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    padding: 0;
+    font-weight: 700;
+  }
+  label.field {
+    display: block;
+    margin-top: 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  textarea, input[type="text"], input[type="number"], select {
+    width: 100%;
+    margin-top: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+    font-family: inherit;
+    background: #fff;
+    color: var(--text);
+  }
+  textarea {
+    min-height: 92px;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .checkbox-row input { width: auto; margin: 0; }
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  button.btn, a.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  button.btn:hover, a.btn:hover { background: #f3f6fb; }
+  button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.btn.primary, a.btn.primary {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
+  button.btn.primary:hover, a.btn.primary:hover { background: var(--primary-hover); }
+  button.btn.success { background: var(--success); border-color: var(--success); color: #fff; }
+  button.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button.btn.sm, a.btn.sm { padding: 5px 10px; font-size: 12px; }
+  .preview-box {
+    margin-top: 12px;
+    padding: 12px;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .preview-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: #eef2f6;
+    color: #334155;
+  }
+  .tag.ok { background: #dcfce7; color: #166534; }
+  .tag.warn { background: #fef3c7; color: #92400e; }
+  .tag.err { background: #fee2e2; color: #991b1b; }
+  .tag.run { background: #dbeafe; color: #1e40af; }
+  .job-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 420px;
+    overflow-y: auto;
+  }
+  .job-item {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .job-item:hover { border-color: #93c5fd; background: #fafcff; }
+  .job-item.active { border-color: var(--primary); background: #eff6ff; }
+  .job-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .job-item-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 10px;
+    margin: 14px 0;
+  }
+  .stat-card {
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .stat-card .k { font-size: 12px; color: var(--muted); }
+  .stat-card .v { font-size: 22px; font-weight: 700; margin-top: 2px; }
+  .progress-wrap {
+    background: #e5ecf6;
+    height: 12px;
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 10px 0 6px;
+  }
+  .progress-bar {
+    height: 100%;
+    background: linear-gradient(90deg, #2563eb, #10b981);
+    width: 0%;
+    transition: width 0.3s ease;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin: 12px 0;
+  }
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .filter-group input[type="text"] {
+    width: 220px;
+    margin-top: 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: #f8fafc;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  tr:hover td { background: #fafcff; }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+  }
+  .alert {
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    margin-bottom: 12px;
+    display: none;
+  }
+  .alert.show { display: block; }
+  .alert.error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+  .alert.info { background: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe; }
+  .empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.5);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: #fff;
+    border-radius: 14px;
+    width: min(900px, 100%);
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.2);
+  }
+  .modal-header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .modal-body {
+    padding: 18px 20px;
+    overflow-y: auto;
+    font-size: 13px;
+  }
+  .doc-pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    max-height: 420px;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div>
+      <h1>专利公开号批量下载工具</h1>
+      <div class="sub">上传任意公开号清单（TXT / CSV / TSV / XLSX / JSONL）或直接粘贴公开号，断点续抓 Google Patents 说明书与官方 PDF</div>
+    </div>
+  </div>
+  <div class="sub">支持中断恢复 · 自动去重 · 一键打包下载 ZIP / CSV / JSONL / SQLite</div>
+</header>
+
+<div class="layout">
+  <!-- LEFT COLUMN: UPLOAD & JOBS -->
+  <div>
+    <div id="globalAlert" class="alert"></div>
+
+    <div class="card">
+      <h2>上传公开号清单</h2>
+      <div id="dropzone" class="dropzone">
+        <input id="fileInput" type="file" multiple accept=".txt,.csv,.tsv,.xlsx,.xlsm,.json,.jsonl,.gz" style="display:none">
+        <div><strong>点击选择文件</strong> 或拖拽文件到此区域</div>
+        <p>支持 .txt / .csv / .tsv / .xlsx / .json / .jsonl（可同时上传多个文件）</p>
+      </div>
+      <div id="fileChips" class="file-chips"></div>
+
+      <label class="field">
+        或直接粘贴公开号（每行一个，或逗号 / 空格分隔，也支持粘贴 Google Patents 链接）
+        <textarea id="pasteText" placeholder="例如：&#10;US11234567B2&#10;CN112345678A&#10;EP3456789A1, KR1020160083794A&#10;https://patents.google.com/patent/JP2020123456A/en"></textarea>
+      </label>
+
+      <div id="columnRow" style="display:none">
+        <label class="field">
+          公开号所在列（已自动识别，也可手动切换）
+          <select id="columnSelect"></select>
+        </label>
+      </div>
+
+      <div class="row-2">
+        <label class="field">
+          任务名称（可选）
+          <input id="jobName" type="text" placeholder="自动使用文件名或时间">
+        </label>
+        <label class="field">
+          请求间隔（秒）
+          <input id="delayInput" type="number" min="0" max="120" step="0.5" value="3">
+        </label>
+      </div>
+
+      <div class="row-2">
+        <label class="field">
+          网络失败重试轮次
+          <input id="retryRoundsInput" type="number" min="0" max="10" step="1" value="2">
+        </label>
+        <label class="field">
+          导入目标
+          <select id="targetJobSelect">
+            <option value="">新建批量下载任务</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="downloadPdfCheckbox" type="checkbox">
+        <span>同时下载专利官方 PDF（页面提供 citation_pdf_url 时）</span>
+      </label>
+      <label class="checkbox-row">
+        <input id="strictDatesCheckbox" type="checkbox">
+        <span>严格要求日期核验才转换韩/日历史编号（无日期列的纯号清单建议不勾选）</span>
+      </label>
+
+      <div id="previewBox" class="preview-box" style="display:none"></div>
+
+      <div class="btn-row">
+        <button id="previewBtn" class="btn" type="button">解析预览</button>
+        <button id="startBtn" class="btn primary" type="button">创建并开始批量下载</button>
+        <button id="createOnlyBtn" class="btn" type="button">仅创建任务</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>批量任务列表</span>
+        <button id="refreshJobsBtn" class="btn sm" type="button">刷新</button>
+      </h2>
+      <div id="jobList" class="job-list">
+        <div class="empty">暂无任务，请在上方上传或粘贴公开号清单</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT COLUMN: ACTIVE JOB DASHBOARD -->
+  <div>
+    <div id="emptyState" class="card empty">
+      <div style="font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px;">尚未选择任务</div>
+      <div>在左侧上传任意公开号清单（TXT / CSV / XLSX / JSONL）或粘贴公开号后，点击「创建并开始批量下载」即可开始。</div>
+    </div>
+
+    <div id="jobDashboard" style="display:none">
+      <div class="card">
+        <h2>
+          <span id="dashTitle">-</span>
+          <span id="dashStateTag" class="tag">-</span>
+        </h2>
+        <div class="sub" id="dashMeta" style="font-size:12px;color:var(--muted);"></div>
+
+        <div class="progress-wrap">
+          <div id="progressBar" class="progress-bar"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);">
+          <span id="progressText">0 / 0 (0%)</span>
+          <span id="currentPubText"></span>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card"><div class="k">总计公开号</div><div class="v" id="statTotal">0</div></div>
+          <div class="stat-card"><div class="k">已下载完成</div><div class="v" id="statComplete" style="color:var(--success)">0</div></div>
+          <div class="stat-card"><div class="k">待抓取</div><div class="v" id="statPending">0</div></div>
+          <div class="stat-card"><div class="k">失败 / 缺口</div><div class="v" id="statFailed" style="color:var(--danger)">0</div></div>
+          <div class="stat-card"><div class="k">已保存 PDF</div><div class="v" id="statPdf">0</div></div>
+        </div>
+
+        <div id="outcomeBreakdown" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;"></div>
+
+        <div class="btn-row">
+          <button id="resumeJobBtn" class="btn primary" type="button">继续下载</button>
+          <button id="stopJobBtn" class="btn danger" type="button">暂停 / 停止</button>
+          <button id="retryFailedBtn" class="btn" type="button">仅重试失败项</button>
+          <button id="deleteJobBtn" class="btn" type="button">删除任务</button>
+        </div>
+
+        <div class="btn-row" style="padding-top:10px;border-top:1px solid var(--border);">
+          <a id="dlZip" class="btn success" href="#">下载完整打包 ZIP (TXT+CSV+JSONL+PDF)</a>
+          <a id="dlCsv" class="btn" href="#">导出 CSV (Excel)</a>
+          <a id="dlJsonl" class="btn" href="#">导出 JSONL</a>
+          <a id="dlFailures" class="btn" href="#">导出失败清单</a>
+          <a id="dlDb" class="btn" href="#">下载 SQLite</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>专利抓取明细</h2>
+        <div class="toolbar">
+          <div class="filter-group">
+            <button class="btn sm filter-btn primary" data-status="all" type="button">全部</button>
+            <button class="btn sm filter-btn" data-status="complete" type="button">已完成</button>
+            <button class="btn sm filter-btn" data-status="pending" type="button">待抓取</button>
+            <button class="btn sm filter-btn" data-status="failed" type="button">失败/缺口</button>
+          </div>
+          <div class="filter-group">
+            <input id="searchInput" type="text" placeholder="搜索公开号或标题...">
+            <button id="searchBtn" class="btn sm" type="button">搜索</button>
+          </div>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>公开号</th>
+                <th>状态</th>
+                <th>标题</th>
+                <th>公开日</th>
+                <th>字数 / 语言</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="patentsBody"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="pagerInfo">共 0 条</span>
+          <div class="filter-group">
+            <button id="prevPageBtn" class="btn sm" type="button">上一页</button>
+            <button id="nextPageBtn" class="btn sm" type="button">下一页</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- DETAIL MODAL -->
+<div id="detailModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-header">
+      <strong id="modalTitle">专利详情</strong>
+      <button id="closeModalBtn" class="btn sm" type="button">关闭</button>
+    </div>
+    <div id="modalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<script>
+const state = {
+  files: [], // { name, content_base64, size }
+  jobs: [],
+  selectedJobId: null,
+  statusFilter: 'all',
+  searchQuery: '',
+  offset: 0,
+  limit: 50,
+  totalFiltered: 0,
+  pollTimer: null,
+};
+
+function showAlert(msg, type = 'error') {
+  const el = document.getElementById('globalAlert');
+  if (!msg) { el.className = 'alert'; el.textContent = ''; return; }
+  el.className = `alert show ${type}`;
+  el.textContent = msg;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+async function api(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || `请求失败 (${resp.status})`);
+  return data;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      const b64 = idx >= 0 ? res.slice(idx + 1) : res;
+      resolve(b64);
+    };
+    reader.onerror = () => reject(new Error(`读取文件失败: ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function addFiles(fileList) {
+  showAlert('');
+  for (const file of fileList) {
+    const b64 = await readFileAsBase64(file);
+    state.files.push({ name: file.name, size: file.size, content_base64: b64 });
+  }
+  renderFileChips();
+  await runPreview();
+}
+
+function renderFileChips() {
+  const box = document.getElementById('fileChips');
+  box.innerHTML = state.files.map((f, i) => `
+    <span class="chip">
+      <span>${escapeHtml(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span>
+      <button type="button" onclick="removeFile(${i})">×</button>
+    </span>
+  `).join('');
+}
+
+window.removeFile = function(idx) {
+  state.files.splice(idx, 1);
+  renderFileChips();
+  if (state.files.length || document.getElementById('pasteText').value.trim()) {
+    runPreview();
+  } else {
+    document.getElementById('previewBox').style.display = 'none';
+    document.getElementById('columnRow').style.display = 'none';
+  }
+};
+
+function buildUploadPayload(autoStart) {
+  const colSel = document.getElementById('columnSelect');
+  const colRow = document.getElementById('columnRow');
+  const column = colRow.style.display !== 'none' ? colSel.value : '';
+  return {
+    files: state.files.map(f => ({ name: f.name, content_base64: f.content_base64 })),
+    text: document.getElementById('pasteText').value,
+    column: column || null,
+    job_name: document.getElementById('jobName').value.trim() || null,
+    job_id: document.getElementById('targetJobSelect').value || null,
+    delay: parseFloat(document.getElementById('delayInput').value || '3'),
+    retry_rounds: parseInt(document.getElementById('retryRoundsInput').value || '2', 10),
+    download_pdf: document.getElementById('downloadPdfCheckbox').checked,
+    require_alias_dates: document.getElementById('strictDatesCheckbox').checked,
+    auto_start: autoStart,
+  };
+}
+
+async function runPreview() {
+  const payload = buildUploadPayload(false);
+  if (!payload.files.length && !payload.text.trim()) {
+    showAlert('请先上传文件或粘贴公开号清单', 'error');
+    return;
+  }
+  showAlert('');
+  try {
+    const res = await api('/api/preview', { method: 'POST', body: JSON.stringify(payload) });
+    const colRow = document.getElementById('columnRow');
+    const colSel = document.getElementById('columnSelect');
+    if (res.columns && res.columns.length) {
+      const prev = colSel.value;
+      colSel.innerHTML = res.columns.map(c =>
+        `<option value="${escapeHtml(c)}" ${c === (res.selected_column || prev) ? 'selected' : ''}>${escapeHtml(c)}</option>`
+      ).join('');
+      colRow.style.display = 'block';
+    } else {
+      colRow.style.display = 'none';
+    }
+
+    const box = document.getElementById('previewBox');
+    const sampleHtml = res.sample.slice(0, 10).map(s =>
+      `<span class="mono" style="margin-right:8px;">${escapeHtml(s.publication)}</span>`
+    ).join('');
+    const invalidHtml = res.invalid_count ? `
+      <div style="margin-top:6px;color:var(--warning);">
+        跳过 ${res.invalid_count} 条无效/非公开号项（示例：${res.invalid_sample.slice(0, 5).map(x => escapeHtml(x.value)).join(', ')}）
+      </div>` : '';
+    box.innerHTML = `
+      <div class="preview-stats">
+        <span class="tag ok">有效去重公开号: ${res.unique_publications}</span>
+        <span class="tag">原始行数: ${res.input_rows}</span>
+        ${res.duplicates ? `<span class="tag warn">重复已去重: ${res.duplicates}</span>` : ''}
+        ${res.selected_column ? `<span class="tag">识别列: ${escapeHtml(res.selected_column)}</span>` : ''}
+      </div>
+      <div>预览前 ${Math.min(10, res.sample.length)} 个：${sampleHtml || '<span style="color:var(--danger)">无有效公开号</span>'}</div>
+      ${invalidHtml}
+    `;
+    box.style.display = 'block';
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+async function submitJob(autoStart) {
+  const payload = buildUploadPayload(autoStart);
+  if (!payload.files.length && !payload.text.trim()) {
+    showAlert('请先上传文件或粘贴公开号清单', 'error');
+    return;
+  }
+  showAlert('');
+  try {
+    const job = await api('/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
+    state.files = [];
+    renderFileChips();
+    document.getElementById('pasteText').value = '';
+    document.getElementById('previewBox').style.display = 'none';
+    document.getElementById('columnRow').style.display = 'none';
+    document.getElementById('jobName').value = '';
+    const rep = job.import_report || {};
+    showAlert(
+      `已导入 ${rep.added ?? job.counts.total} 个公开号（总计 ${job.counts.total} 个）${autoStart ? '，已开始后台批量下载！' : '。'}`,
+      'info'
+    );
+    await loadJobs();
+    selectJob(job.job_id);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+function stateBadge(jobState, running) {
+  if (running || jobState === 'running') return ['运行中', 'run'];
+  const map = {
+    finished: ['全部完成', 'ok'],
+    finished_with_gaps: ['已完成（有缺口）', 'warn'],
+    stopped: ['已暂停', 'warn'],
+    waiting_network: ['网络重试等待中', 'warn'],
+    waiting_access_limit: ['触发限流暂停中', 'err'],
+    paused_access_limit: ['限流已暂停', 'err'],
+    paused_network_failure: ['断网已暂停', 'err'],
+    failed: ['运行出错', 'err'],
+    ready: ['就绪', ''],
+  };
+  return map[jobState] || [jobState || '就绪', ''];
+}
+
+async function loadJobs() {
+  try {
+    const data = await api('/api/jobs');
+    state.jobs = data.jobs || [];
+    renderJobList();
+    renderTargetSelect();
+    if (state.selectedJobId && !state.jobs.some(j => j.job_id === state.selectedJobId)) {
+      state.selectedJobId = null;
+      document.getElementById('jobDashboard').style.display = 'none';
+      document.getElementById('emptyState').style.display = 'block';
+    } else if (!state.selectedJobId && state.jobs.length) {
+      selectJob(state.jobs[0].job_id);
+    }
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+function renderTargetSelect() {
+  const sel = document.getElementById('targetJobSelect');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">新建批量下载任务</option>' +
+    state.jobs.map(j => `<option value="${escapeHtml(j.job_id)}" ${j.job_id === current ? 'selected' : ''}>追加到：${escapeHtml(j.job_name)} (${j.counts.complete}/${j.counts.total})</option>`).join('');
+}
+
+function renderJobList() {
+  const list = document.getElementById('jobList');
+  if (!state.jobs.length) {
+    list.innerHTML = '<div class="empty">暂无任务，请在上方上传或粘贴公开号清单</div>';
+    return;
+  }
+  list.innerHTML = state.jobs.map(j => {
+    const [label, cls] = stateBadge(j.state, j.running);
+    const active = j.job_id === state.selectedJobId ? 'active' : '';
+    const pct = j.counts.total ? Math.round((j.counts.complete / j.counts.total) * 100) : 0;
+    return `
+      <div class="job-item ${active}" onclick="selectJob('${escapeHtml(j.job_id)}')">
+        <div class="job-item-top">
+          <span>${escapeHtml(j.job_name)}</span>
+          <span class="tag ${cls}">${label}</span>
+        </div>
+        <div class="job-item-meta">
+          <span>完成 ${j.counts.complete} / ${j.counts.total} (${pct}%)</span>
+          <span>失败 ${j.counts.failed}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.selectJob = async function(jobId) {
+  state.selectedJobId = jobId;
+  state.offset = 0;
+  renderJobList();
+  await refreshActiveJob(true);
+};
+
+async function refreshActiveJob(reloadTable = false) {
+  if (!state.selectedJobId) return;
+  try {
+    const job = await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}`);
+    // Update cached summary in list
+    const idx = state.jobs.findIndex(x => x.job_id === job.job_id);
+    if (idx >= 0) state.jobs[idx] = job;
+    renderJobList();
+    renderDashboard(job);
+    if (reloadTable || job.running) {
+      await loadPatentsTable();
+    }
+    schedulePoll(job.running);
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+}
+
+function schedulePoll(running) {
+  if (state.pollTimer) clearTimeout(state.pollTimer);
+  if (running) {
+    state.pollTimer = setTimeout(() => refreshActiveJob(true), 1500);
+  }
+}
+
+function renderDashboard(job) {
+  document.getElementById('emptyState').style.display = 'none';
+  document.getElementById('jobDashboard').style.display = 'block';
+  document.getElementById('dashTitle').textContent = job.job_name;
+  const [label, cls] = stateBadge(job.state, job.running);
+  const tag = document.getElementById('dashStateTag');
+  tag.textContent = label;
+  tag.className = `tag ${cls}`;
+
+  const opt = job.options || {};
+  document.getElementById('dashMeta').textContent =
+    `任务ID: ${job.job_id} · 间隔 ${opt.delay ?? 3}s · ${opt.download_pdf ? '含官方PDF下载' : '仅网页正文/韩文PDF补取'} · 目录: ${job.workspace}`;
+
+  const total = job.counts.total || 0;
+  const complete = job.counts.complete || 0;
+  const pct = total ? ((complete / total) * 100).toFixed(1) : '0.0';
+  document.getElementById('progressBar').style.width = `${pct}%`;
+  document.getElementById('progressText').textContent = `${complete} / ${total} (${pct}%)`;
+  const curPub = job.progress && job.progress.current_publication && job.running
+    ? `当前正在抓取: ${job.progress.current_publication}`
+    : (job.progress && job.progress.error ? `错误: ${job.progress.error}` : '');
+  document.getElementById('currentPubText').textContent = curPub;
+
+  document.getElementById('statTotal').textContent = total;
+  document.getElementById('statComplete').textContent = complete;
+  document.getElementById('statPending').textContent = job.counts.pending;
+  document.getElementById('statFailed').textContent = job.counts.failed;
+  document.getElementById('statPdf').textContent = job.counts.pdf_count || 0;
+
+  const outcomes = job.counts.outcomes || {};
+  document.getElementById('outcomeBreakdown').innerHTML = Object.entries(outcomes).map(([k, v]) =>
+    `<span class="tag err">${escapeHtml(k)}: ${v}</span>`
+  ).join('');
+
+  document.getElementById('resumeJobBtn').disabled = job.running;
+  document.getElementById('retryFailedBtn').disabled = job.running || job.counts.failed === 0;
+  document.getElementById('stopJobBtn').disabled = !job.running;
+  document.getElementById('deleteJobBtn').disabled = job.running;
+
+  const base = `/api/jobs/${encodeURIComponent(job.job_id)}/download`;
+  document.getElementById('dlZip').href = `${base}/zip`;
+  document.getElementById('dlCsv').href = `${base}/csv`;
+  document.getElementById('dlJsonl').href = `${base}/jsonl`;
+  document.getElementById('dlFailures').href = `${base}/failures`;
+  document.getElementById('dlDb').href = `${base}/db`;
+}
+
+async function loadPatentsTable() {
+  if (!state.selectedJobId) return;
+  const qs = new URLSearchParams({
+    status: state.statusFilter,
+    q: state.searchQuery,
+    offset: String(state.offset),
+    limit: String(state.limit),
+  });
+  const data = await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/patents?${qs}`);
+  state.totalFiltered = data.total;
+  const body = document.getElementById('patentsBody');
+  if (!data.items.length) {
+    body.innerHTML = '<tr><td colspan="6" class="empty">当前筛选条件下暂无记录</td></tr>';
+  } else {
+    body.innerHTML = data.items.map(item => {
+      const tagCls = item.status === 'complete' ? 'ok' : (item.outcome === 'pending' ? '' : 'err');
+      const statusText = item.status === 'complete' ? 'complete' : item.outcome;
+      const chars = item.description_chars ? `${item.description_chars.toLocaleString()} 字` : '-';
+      const lang = item.language ? ` (${item.language})` : '';
+      return `
+        <tr>
+          <td class="mono">
+            <strong>${escapeHtml(item.publication)}</strong>
+            ${item.pdf_file ? '<span class="tag ok" style="margin-left:4px;">PDF</span>' : ''}
+          </td>
+          <td><span class="tag ${tagCls}">${escapeHtml(statusText)}</span></td>
+          <td>${escapeHtml(item.title || '-')}</td>
+          <td class="mono">${escapeHtml(item.publication_date || '-')}</td>
+          <td>${chars}${escapeHtml(lang)}</td>
+          <td>
+            <button class="btn sm" type="button" onclick="openDetail('${escapeHtml(item.publication)}')">查看</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+  const start = data.total ? state.offset + 1 : 0;
+  const end = Math.min(data.total, state.offset + data.items.length);
+  document.getElementById('pagerInfo').textContent = `显示 ${start}-${end} / 共 ${data.total} 条`;
+  document.getElementById('prevPageBtn').disabled = state.offset <= 0;
+  document.getElementById('nextPageBtn').disabled = state.offset + state.limit >= data.total;
+}
+
+window.openDetail = async function(pub) {
+  if (!state.selectedJobId) return;
+  try {
+    const d = await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/patents/${encodeURIComponent(pub)}`);
+    document.getElementById('modalTitle').textContent = `${d.publication} · ${d.status}`;
+    const doc = (d.documents || [])[d.documents.length - 1];
+    const gp = d.google_patents || {};
+    const title = gp.title || d.metadata.Title || d.metadata.标题 || '';
+    const url = (doc && doc.source_url) || gp.canonical_url || `https://patents.google.com/patent/${d.publication}/en`;
+    const attemptsHtml = (d.attempts || []).map(a =>
+      `<div class="mono" style="margin-bottom:4px;">[${escapeHtml(a.attempted_at)}] HTTP ${escapeHtml(a.http_status ?? '-')} · ${escapeHtml(a.outcome)} · ${escapeHtml(a.url)}</div>`
+    ).join('') || '<div class="sub">暂无抓取记录</div>';
+
+    document.getElementById('modalBody').innerHTML = `
+      <div style="margin-bottom:10px;">
+        <div><strong>标题：</strong>${escapeHtml(title || '-')}</div>
+        <div><strong>来源：</strong><a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url)}</a></div>
+        ${gp.publication_date ? `<div><strong>公开日 / 申请日：</strong>${escapeHtml(gp.publication_date)} / ${escapeHtml(gp.filing_date || '-')}</div>` : ''}
+        ${gp.assignees && gp.assignees.length ? `<div><strong>申请人/权利人：</strong>${escapeHtml(gp.assignees.join('; '))}</div>` : ''}
+      </div>
+      ${gp.abstract ? `<h4>摘要</h4><div class="doc-pre" style="max-height:140px;">${escapeHtml(gp.abstract)}</div>` : ''}
+      ${doc ? `<h4>说明书正文（${doc.description_text.length.toLocaleString()} 字符 · ${doc.paragraphs.length} 段 · ${escapeHtml(doc.method)}）</h4><div class="doc-pre">${escapeHtml(doc.description_text)}</div>` : '<div class="tag err">尚未取得说明书正文</div>'}
+      <h4 style="margin-top:14px;">最近抓取记录</h4>
+      <div>${attemptsHtml}</div>
+    `;
+    document.getElementById('detailModal').classList.add('open');
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+};
+
+// Event bindings
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+dropzone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', (e) => { if (e.target.files.length) addFiles(e.target.files); fileInput.value = ''; });
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+});
+
+document.getElementById('columnSelect').addEventListener('change', runPreview);
+document.getElementById('previewBtn').addEventListener('click', runPreview);
+document.getElementById('startBtn').addEventListener('click', () => submitJob(true));
+document.getElementById('createOnlyBtn').addEventListener('click', () => submitJob(false));
+document.getElementById('refreshJobsBtn').addEventListener('click', loadJobs);
+
+document.getElementById('resumeJobBtn').addEventListener('click', async () => {
+  if (!state.selectedJobId) return;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/start`, { method: 'POST', body: JSON.stringify({}) });
+    await refreshActiveJob(true);
+  } catch (e) { showAlert(e.message, 'error'); }
+});
+
+document.getElementById('retryFailedBtn').addEventListener('click', async () => {
+  if (!state.selectedJobId) return;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/start`, {
+      method: 'POST',
+      body: JSON.stringify({ retry_failures: true }),
+    });
+    await refreshActiveJob(true);
+  } catch (e) { showAlert(e.message, 'error'); }
+});
+
+document.getElementById('stopJobBtn').addEventListener('click', async () => {
+  if (!state.selectedJobId) return;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}/stop`, { method: 'POST', body: '{}' });
+    await refreshActiveJob(false);
+  } catch (e) { showAlert(e.message, 'error'); }
+});
+
+document.getElementById('deleteJobBtn').addEventListener('click', async () => {
+  if (!state.selectedJobId) return;
+  if (!confirm('确定要删除该任务及其本地缓存文件吗？此操作不可撤销。')) return;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(state.selectedJobId)}`, { method: 'DELETE' });
+    state.selectedJobId = null;
+    await loadJobs();
+  } catch (e) { showAlert(e.message, 'error'); }
+});
+
+document.querySelectorAll('.filter-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('primary'));
+    btn.classList.add('primary');
+    state.statusFilter = btn.dataset.status;
+    state.offset = 0;
+    loadPatentsTable();
+  });
+});
+
+document.getElementById('searchBtn').addEventListener('click', () => {
+  state.searchQuery = document.getElementById('searchInput').value.trim();
+  state.offset = 0;
+  loadPatentsTable();
+});
+document.getElementById('searchInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    state.searchQuery = e.target.value.trim();
+    state.offset = 0;
+    loadPatentsTable();
+  }
+});
+document.getElementById('prevPageBtn').addEventListener('click', () => {
+  state.offset = Math.max(0, state.offset - state.limit);
+  loadPatentsTable();
+});
+document.getElementById('nextPageBtn').addEventListener('click', () => {
+  state.offset += state.limit;
+  loadPatentsTable();
+});
+document.getElementById('closeModalBtn').addEventListener('click', () => {
+  document.getElementById('detailModal').classList.remove('open');
+});
+document.getElementById('detailModal').addEventListener('click', (e) => {
+  if (e.target.id === 'detailModal') e.target.classList.remove('open');
+});
+
+loadJobs();
+</script>
+</body>
+</html>

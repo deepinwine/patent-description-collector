@@ -1,8 +1,93 @@
-# 专利说明书双机采集
+# 专利说明书批量采集（支持任意公开号清单 + 双机分片）
 
-读取固定公开号清单，从 Google Patents 获取说明书文字，保存到各自独立的 SQLite 数据库，并可导出 JSONL。采集程序直接保存文本，无需把每件全文送入语言模型。适用 Python 3.10 及以上版本，兼容 Windows、macOS 和 Linux。
+支持**上传或导入任意专利公开号清单**（Web 界面拖拽上传 / 粘贴公开号，或命令行批量执行），从 Google Patents 批量获取专利说明书全文、标题、摘要、权利要求及可选官方 PDF，保存到独立 SQLite 数据库并支持一键导出 **ZIP（逐件 TXT + CSV + JSONL + PDF）/ CSV / JSONL**。同时完全保留原有的 42,024 件双机 A/B 分片采集与合并流程。
 
-## 本项目的数据与分工
+适用 Python 3.10 及以上版本，兼容 Windows、macOS 和 Linux，无需额外安装 Web 框架。
+
+---
+
+## 快速开始：上传任意公开号清单批量下载（v2.0 新增）
+
+### 1. 安装依赖
+
+macOS / Linux：
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Windows PowerShell：
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### 2. 方式一：Web 界面拖拽上传任意清单（推荐）
+
+启动本地 Web 服务并自动在浏览器打开：
+
+```sh
+python -m patent_collector serve --open
+```
+
+默认地址：`http://127.0.0.1:8000`（可用 `--port 8080 --jobs-dir work-jobs` 自定义端口和任务目录）。
+
+在浏览器页面中可以：
+- **上传任意公开号清单文件**：支持 `.txt` / `.csv` / `.tsv` / `.xlsx` / `.json` / `.jsonl` / `.jsonl.gz`（可同时拖入多个文件），自动识别 `公开号` / `公开（公告）号` / `Publication Number` 等列（也支持手动切换列或无表头纯号表）。
+- **直接粘贴公开号**：每行一个、逗号/空格分隔，或直接粘贴 Google Patents 链接。
+- **解析预览与自动去重**：启动前即时展示有效公开号数量、重复项和无效项。
+- **断点续抓与实时控制**：实时查看进度、成功/失败分类、在线预览每件专利正文；支持随时暂停、继续、仅重试失败项、向已有任务追加更多公开号。
+- **可选同时下载官方 PDF**：勾选「同时下载专利官方 PDF」后，会在保存正文的同时下载页面提供的 `citation_pdf_url`。
+- **一键打包下载结果**：支持下载完整 **ZIP 压缩包**（内含 `patents/<公开号>.txt`、`summary.csv`、`failures.csv`、`patents.jsonl` 及已下载的 `pdf/`）、Excel 兼容 CSV、JSONL、失败清单或 SQLite 数据库。
+
+### 3. 方式二：命令行 `batch` 一键批量下载
+
+无需先运行 `prepare` / `init`，直接传入任意清单文件或公开号即可：
+
+```sh
+# 传入任意 TXT / CSV / TSV / XLSX / JSONL 文件（支持多个文件同时传入）
+python -m patent_collector batch \
+  --input my_patents.txt more_patents.xlsx \
+  --workspace work-custom \
+  --export-zip work-custom/patents.zip
+
+# 或直接在命令行传入公开号 / Google Patents 链接
+python -m patent_collector batch \
+  --publications US11234567B2 CN112345678A EP3456789A1 \
+  --workspace work-quick \
+  --download-pdf \
+  --export-csv work-quick/patents.csv
+
+# 中断后直接续抓（自动跳过已完成项）
+python -m patent_collector batch --workspace work-custom
+
+# 仅重试失败项
+python -m patent_collector batch --workspace work-custom --retry-failures
+
+# 手动导出任意格式（根据后缀自动识别 .zip / .csv / .jsonl）
+python -m patent_collector export --workspace work-custom --output work-custom/out.zip
+python -m patent_collector export --workspace work-custom --output work-custom/out.csv
+python -m patent_collector export --workspace work-custom --output work-custom/out.jsonl
+```
+
+常用参数：
+- `--column <列名或列序号>`：手动指定 CSV/TSV/XLSX 中的公开号列（默认自动识别）。
+- `--delay <秒>`：每件请求间隔（`batch` 默认 3 秒，`run` 默认 5 秒）。
+- `--download-pdf`：同时下载页面提供的官方专利 PDF（保存到 `workspace/pdf/`）。
+- `--strict-alias-dates`：对无日期列的纯号清单，默认允许韩/日编号格式自动兼容；加上此参数则强制要求日期核验。
+
+如果需要将**自定义清单**也拆分为两台电脑的 A/B 互斥分片，`prepare` 现已同样支持 `.txt` / `.csv` / `.tsv` / `.xlsx` / `.jsonl`：
+
+```sh
+python -m patent_collector prepare --sources my_list.csv --output custom_data
+```
+
+---
+
+## 原有固定总表与双机分片流程（完全兼容）
 
 本仓库为私有仓库。`data/sources/` 保存 5 份原始 Excel；合计 42,024 行、42,024 个不同公开号。所有原始字段也合并在 `data/patent_master.jsonl.gz`，包括标题、申请人、日期、摘要、技术功效、权利要求和分类号，以及源文件名、行号。该文件是原始总表，不是已采集的说明书。
 

@@ -37,11 +37,15 @@ def validate_pdf_header(pages,google_publication):
  if not any(p in header_digits for p in allowed):raise ValueError('pdf_header_identifier_mismatch')
 
 
-def fallback(result,publication,workspace):
+def fallback(result,publication,workspace,require_alias_dates=True):
  if result.get('document') or result.get('http_status')!=200 or not publication.startswith('KR') or not result.get('identifier_resolution'):return result
  if result.get('error') not in ('no_description','description_too_short','description_placeholder'):return result
  proof=dict(result['identifier_resolution'])
- if not proof.get('date_checks') or not all(proof['date_checks'].values()):return result
+ date_checks=proof.get('date_checks') or {}
+ if date_checks:
+  if not all(date_checks.values()):return result
+ elif require_alias_dates:
+  return result
  tree=html.fromstring(result['body']);urls=tree.xpath('//meta[@name="citation_pdf_url"]/@content')
  if not urls:return result
  url=urls[0];parsed=urllib.parse.urlsplit(url)
@@ -59,3 +63,37 @@ def fallback(result,publication,workspace):
   result['document']={'publication':publication,'language':'ko','source_url':url,'source_sha256':sha,'description_sha256':hashlib.sha256(text.encode()).hexdigest(),'description_text':text,'paragraphs':paragraphs,'identifier_resolution':proof};result['document_method']='google_patents_pdf_text';result['identifier_resolution']=proof;result.pop('error',None)
  except Exception as e:result['pdf_error']=type(e).__name__+': '+str(e)
  return result
+
+
+def download_official_pdf(result,publication,workspace):
+ """Download the official patent PDF from citation_pdf_url when available."""
+ if result.get('pdf_source_file'):
+  return result['pdf_source_file']
+ if result.get('http_status')!=200 or not result.get('body'):
+  return None
+ pdf_url=(result.get('page_metadata') or {}).get('pdf_url') or ''
+ if not pdf_url:
+  tree=html.fromstring(result['body']);urls=tree.xpath('//meta[@name="citation_pdf_url"]/@content')
+  pdf_url=urls[0] if urls else ''
+ if not pdf_url:
+  return None
+ parsed=urllib.parse.urlsplit(pdf_url)
+ if parsed.scheme!='https' or parsed.hostname!='patentimages.storage.googleapis.com':
+  return None
+ result['pdf_url']=pdf_url
+ try:
+  with urllib.request.urlopen(urllib.request.Request(pdf_url,headers={'User-Agent':'Mozilla/5.0'}),timeout=45) as response:
+   raw=response.read(50*1024*1024+1)
+  if not raw.startswith(b'%PDF') or len(raw)>50*1024*1024:
+   raise ValueError('pdf_invalid_or_too_large')
+  sha=hashlib.sha256(raw).hexdigest()
+  name='pdf/'+publication+'.'+sha+'.pdf'
+  path=pathlib.Path(workspace)/name
+  path.parent.mkdir(parents=True,exist_ok=True)
+  if not path.exists():
+   path.write_bytes(raw)
+  result['pdf_source_file']=name
+  return name
+ except Exception as e:
+  result['pdf_download_error']=type(e).__name__+': '+str(e)
+  return None

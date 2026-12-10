@@ -1,0 +1,6 @@
+# Optional dependencies for zero-GCS BigQuery API direct pull -> Parquet + DuckDB
+# Install with: python -m pip install -r requirements-bigquery.txt
+google-cloud-bigquery>=3.20,<4
+google-cloud-bigquery-storage>=2.24,<3
+pyarrow>=15,<22
+duckdb>=1.0,<2

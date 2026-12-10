@@ -88,22 +88,32 @@ python -m patent_collector export --workspace work-custom --output work-custom/o
 python -m patent_collector prepare --sources my_list.csv --output custom_data
 ```
 
-### 4. 十万至百万级大规模采集（分库 / BigQuery 混合方案）
+### 4. 十万至百万级大规模采集（分库 / BigQuery 零流量费直拉 Parquet + DuckDB）
 
-针对 10 万 – 200 万+ 公开号清单，本仓库已内置两级哈希目录分桶（`html/ab/cd/...`、`pdf/ab/cd/...`）、`--no-save-html`、`.jsonl.gz` 流式压缩导出、`split` / `batch --chunk-size` 自动分库、多代理轮换（`--proxy-file`），以及 **Google Patents Public Data (BigQuery) 一键生成与批量导入**：
+针对 10 万 – 200 万+ 公开号清单，本仓库已内置两级哈希目录分桶（`html/ab/cd/...`、`pdf/ab/cd/...`）、`--no-save-html`、`.jsonl.gz` 流式压缩导出、`split` / `batch --chunk-size` 自动分库、多代理轮换（`--proxy-file`），以及 **不经 Cloud Storage 直接用 BigQuery API 拉取到本地 Parquet + DuckDB（0 出站流量费）**：
 
 ```sh
-# 1) 生成 BigQuery 批量导出包（上传 CSV + 自动国家过滤 SQL + bq 执行脚本）
-python -m patent_collector bigquery --input my_2m_list.csv --output bq_export
+# 安装 BigQuery + Parquet + DuckDB 可选依赖
+python -m pip install -r requirements-bigquery.txt
 
-# 2) 将 BigQuery 导出的 JSONL.GZ 导入本地库（含全文的项自动标记为 complete）
-python -m patent_collector import-bulk --input bq_downloads/*.jsonl.gz --workspace work-batch
+# 方式 A：零 GCS 流量费，直接从 BigQuery 结果表断点拉取到本地 Parquet + DuckDB（支持 REST / Storage Read API）
+python -m patent_collector bq-pull \
+  --table YOUR_PROJECT.patent_work.matched_patents_fulltext \
+  --output bq_local \
+  --mode auto \
+  --drop-remote-table
 
-# 3) 只补抓剩余缺失项（自动跳过已完成项；大任务可加 --chunk-size 50000 --no-save-html）
-python -m patent_collector batch --workspace work-batch --no-save-html --proxy-file proxies.txt --export-jsonl-gz out.jsonl.gz
+# 或传入公开号清单自动建表查询（内置 --max-scan-gb 1000 免费额度安全上限，支持 --dry-run 预估费用）并直拉：
+python -m patent_collector bq-pull \
+  --input my_2m_list.csv \
+  --dataset YOUR_PROJECT.patent_work \
+  --output bq_local
+
+# 对 BigQuery 缺全文的剩余公开号，直接用自动生成的清单增量补抓：
+python -m patent_collector batch --input bq_local/missing_descriptions.txt --workspace work-tail --no-save-html --proxy-file proxies.txt
 ```
 
-详见 [百万级专利采集与存储避坑指南（含 BigQuery / USPTO / EPO / WIPO / CNIPA 获取方式）](docs/LARGE_SCALE_GUIDE.md)。
+详见 [百万级专利采集与存储避坑指南（含 BigQuery 直拉 / USPTO / EPO / WIPO / CNIPA 获取方式）](docs/LARGE_SCALE_GUIDE.md)。
 
 ---
 

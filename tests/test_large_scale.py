@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from patent_collector import bulk, cli, network, pdf_text, runner, store
+from patent_collector import bq_pull, bulk, cli, network, pdf_text, runner, store
 from test_batch_and_web import make_patent_html
 
 
@@ -222,6 +222,188 @@ class BigQueryAndProxyRotationTests(unittest.TestCase):
             pf.write_text('# comment\n127.0.0.1:7890\nhttp://127.0.0.1:7891\n127.0.0.1:7890\n', encoding='utf-8')
             parsed = network.parse_proxies(proxy_file=pf)
             self.assertEqual(parsed, ['http://127.0.0.1:7890', 'http://127.0.0.1:7891'])
+
+
+class BigQueryDirectPullTests(unittest.TestCase):
+    def _sample_bq_rows(self):
+        return [
+            {
+                'requested_publication': f'US700000{i}B2',
+                'publication_number': f'US-700000{i}-B2',
+                'country_code': 'US',
+                'kind_code': 'B2',
+                'publication_date': 20200101 + i,
+                'filing_date': 20180101 + i,
+                'title_localized': [{'text': f'Patent Title {i}', 'language': 'en'}],
+                'abstract_localized': [{'text': f'Abstract {i}', 'language': 'en'}],
+                'description_localized': (
+                    [{'text': f'Detailed specification text {i}. ' * 15, 'language': 'en'}] if i <= 3 else []
+                ),
+                'claims_localized': [{'text': f'1. Claim {i}.', 'language': 'en'}],
+                'assignee_harmonized': [{'name': 'Acme Corp'}],
+                'ipc': [{'code': 'G02B5/00'}],
+            }
+            for i in range(1, 6)
+        ]
+
+    def test_rest_pull_resume_missing_list_and_drop_table(self):
+        rows = self._sample_bq_rows()
+        table_id = 'myproj.patent_work.matched_patents_fulltext'
+        table_obj = Mock(num_rows=len(rows))
+        calls = []
+
+        class FakeClient:
+            def __init__(self):
+                self.deleted = []
+
+            def get_table(self, tid):
+                self.tid = tid
+                return table_obj
+
+            def list_rows(self, tbl, start_index=0, page_size=2000):
+                calls.append(start_index)
+                return iter(rows[start_index:])
+
+            def delete_table(self, tid, not_found_ok=True):
+                self.deleted.append(tid)
+
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / 'bq_local'
+            client = FakeClient()
+
+            # Simulate interruption after chunk 1 (2 rows) by writing STOP during write_chunk_jsonl_gz
+            orig_writer = bq_pull.write_chunk_jsonl_gz
+            wrote = {'n': 0}
+
+            def stop_after_first(chunk_rows, path):
+                res = orig_writer(chunk_rows, path)
+                wrote['n'] += 1
+                if wrote['n'] == 1:
+                    (out / 'STOP').write_text('pause\n', encoding='utf-8')
+                return res
+
+            with patch.object(bq_pull, 'write_chunk_jsonl_gz', side_effect=stop_after_first):
+                rep1 = bq_pull.pull_table(
+                    table_id,
+                    out,
+                    mode='rest',
+                    output_format='jsonl.gz',
+                    rows_per_file=2,
+                    build_duckdb=False,
+                    drop_remote_table=True,
+                    client=client,
+                    quiet=True,
+                )
+            self.assertEqual(rep1['state'], 'stopped')
+            self.assertEqual(rep1['rows_written'], 2)
+            # Interrupted pull MUST NOT drop the remote table!
+            self.assertEqual(client.deleted, [])
+
+            # Remove STOP and resume in auto mode -> automatically continues with REST start_index=2!
+            (out / 'STOP').unlink()
+            rep2 = bq_pull.pull_table(
+                table_id,
+                out,
+                mode='auto',
+                output_format='jsonl.gz',
+                rows_per_file=2,
+                build_duckdb=False,
+                drop_remote_table=True,
+                requested_publications=[f'US700000{i}B2' for i in range(1, 7)],
+                client=client,
+                quiet=True,
+            )
+            self.assertEqual(calls, [0, 2])
+            self.assertEqual(rep2['mode'], 'rest')
+            self.assertEqual(rep2['state'], 'finished')
+            self.assertEqual(rep2['rows_written'], 5)
+            self.assertEqual(rep2['with_description'], 3)
+            self.assertEqual(rep2['without_description'], 2)
+            self.assertTrue(rep2['remote_table_dropped'])
+            self.assertEqual(client.deleted, [table_id])
+
+            # Missing descriptions should contain US7000004B2, US7000005B2 (empty desc) AND US7000006B2 (unmatched)
+            missing = (out / 'missing_descriptions.txt').read_text(encoding='utf-8').splitlines()
+            self.assertIn('US7000004B2', missing)
+            self.assertIn('US7000005B2', missing)
+            self.assertIn('US7000006B2', missing)
+            self.assertNotIn('US7000003B2', missing)
+
+    def test_storage_read_api_mode_and_parquet_if_available(self):
+        rows = self._sample_bq_rows()
+        table_id = 'myproj.patent_work.matched_patents_fulltext'
+
+        class FakeBatch:
+            def __init__(self, items):
+                self._items = items
+
+            def to_pylist(self):
+                return self._items
+
+        class FakeRowIter:
+            def to_arrow_iterable(self, bqstorage_client=None):
+                assert bqstorage_client is not None
+                yield FakeBatch(rows[:3])
+                yield FakeBatch(rows[3:])
+
+        client = Mock()
+        client.get_table.return_value = Mock(num_rows=len(rows))
+        client.list_rows.return_value = FakeRowIter()
+        storage_client = Mock()
+
+        try:
+            import pyarrow  # noqa: F401
+            fmt = 'parquet'
+        except ImportError:
+            fmt = 'jsonl.gz'
+
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / 'bq_storage'
+            rep = bq_pull.pull_table(
+                table_id,
+                out,
+                mode='storage',
+                output_format=fmt,
+                rows_per_file=3,
+                client=client,
+                storage_client=storage_client,
+                quiet=True,
+            )
+            self.assertEqual(rep['mode'], 'storage')
+            self.assertEqual(rep['state'], 'finished')
+            self.assertEqual(rep['rows_written'], 5)
+            self.assertEqual(rep['files_written'], 2)
+
+    def test_dry_run_and_max_scan_gb_safety_guard(self):
+        fake_bq = Mock()
+        fake_bq.QueryJobConfig = lambda **kw: kw
+        client = Mock()
+        # Simulate a query that would scan 1500 GiB (> 1000 GiB cap)
+        dry_job = Mock(total_bytes_processed=1500 * (1024 ** 3))
+        client.query.return_value = dry_job
+
+        # dry_run_only returns estimate without executing actual query
+        report = bq_pull.run_materialized_query(
+            client=client,
+            bigquery_mod=fake_bq,
+            sql_text='SELECT 1',
+            max_scan_gb=1000.0,
+            dry_run_only=True,
+        )
+        self.assertTrue(report['dry_run'])
+        self.assertEqual(report['estimated_gb'], 1500.0)
+        self.assertEqual(client.query.call_count, 1)
+
+        # Exceeding max_scan_gb raises ValueError BEFORE executing actual query!
+        with self.assertRaisesRegex(ValueError, '超过安全上限'):
+            bq_pull.run_materialized_query(
+                client=client,
+                bigquery_mod=fake_bq,
+                sql_text='SELECT 1',
+                max_scan_gb=1000.0,
+                dry_run_only=False,
+            )
+        self.assertEqual(client.query.call_count, 2)
 
 
 if __name__ == '__main__':

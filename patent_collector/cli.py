@@ -4,7 +4,7 @@ import json
 import pathlib
 import sqlite3
 
-from . import bulk, inputs, network, runner, store, tasks, web
+from . import bq_pull, bulk, inputs, network, runner, store, tasks, web
 from .network import PersistentHTTP
 
 write_json = runner.write_json
@@ -330,6 +330,29 @@ def main():
     p.add_argument('--table', default='target_publications')
     p.add_argument('--gcs-uri', default='gs://YOUR_BUCKET/patent_export/patents-*.jsonl.gz')
 
+    p = sub.add_parser(
+        'bq-pull',
+        help='不经 Cloud Storage，直接通过 BigQuery API（REST / Storage Read API）断点拉取结果到本地 Parquet + DuckDB（0 出站流量费）',
+    )
+    p.add_argument('--table', help='BigQuery 目标结果表（格式 project.dataset.table，直接拉取不产生任何 SQL 费用）')
+    p.add_argument('--dataset', help='配合 --input/--publications 自动建表查询时的目标数据集（如 focus-dragon-473609-t2.patent_work）')
+    p.add_argument('-i', '--input', nargs='+', help='可选：直接传入任意公开号清单，自动上传并执行一次 JOIN 后直拉')
+    p.add_argument('-p', '--publications', nargs='+', help='可选：直接在命令行传入公开号')
+    p.add_argument('--column', help='表格文件中公开号所在列名或列序号')
+    p.add_argument('--sql', help='可选：自定义 BigQuery SQL 文件（先 dry-run 检查扫描量再执行）')
+    p.add_argument('--project', help='GCP 项目 ID（默认从 --table 或 --dataset 自动推断）')
+    p.add_argument('--location', default='US', help='BigQuery 区域位置（patents-public-data 位于 US）')
+    p.add_argument('--output', default='bq_local', help='本地输出目录（生成 parquet/、patents.duckdb、missing_descriptions.txt）')
+    p.add_argument('--mode', choices=['auto', 'storage', 'rest'], default='auto', help='拉取方式：auto（优先 Storage Read API，断点续传自动用 REST）/ storage / rest')
+    p.add_argument('--format', choices=['parquet', 'jsonl.gz'], default='parquet', dest='output_format', help='本地落盘格式（默认 ZSTD 压缩 Parquet）')
+    p.add_argument('--rows-per-file', type=int, default=25000, help='每个分片 Parquet/JSONL.GZ 文件的行数（默认 25000）')
+    p.add_argument('--page-size', type=int, default=2000, help='REST API 分页大小（默认 2000）')
+    p.add_argument('--prefer-languages', nargs='+', default=['zh', 'en', 'ja', 'ko'])
+    p.add_argument('--max-scan-gb', type=float, default=1000.0, help='SQL 扫描量安全上限（GiB，默认 1000 即 1 TiB 免费额度，超出将自动中止）')
+    p.add_argument('--dry-run', action='store_true', help='仅预估 SQL 扫描量与费用，不实际执行查询')
+    p.add_argument('--no-duckdb', action='store_true', help='跳过自动生成 patents.duckdb 视图')
+    p.add_argument('--drop-remote-table', action='store_true', help='全部拉取完成后自动删除 BigQuery 临时结果表以省存储费')
+
     p = sub.add_parser('import-bulk', help='将 BigQuery 导出的 JSONL / JSONL.GZ 批量导入本地库（已含全文的项后续 batch 会自动跳过）')
     p.add_argument('-i', '--input', nargs='+', required=True, help='一个或多个 BigQuery 导出的 .jsonl / .jsonl.gz 文件')
     p.add_argument('--workspace', default='work-batch')
@@ -404,6 +427,28 @@ def main():
             dataset=args.dataset,
             table=args.table,
             gcs_uri=args.gcs_uri,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == 'bq-pull':
+        report = bq_pull.execute_and_pull(
+            output_dir=args.output,
+            table_id=args.table,
+            dataset=args.dataset,
+            input_paths=args.input,
+            publications=args.publications,
+            column=args.column,
+            sql_file=args.sql,
+            project=args.project,
+            location=args.location,
+            max_scan_gb=args.max_scan_gb,
+            dry_run_only=args.dry_run,
+            mode=args.mode,
+            output_format=args.output_format,
+            rows_per_file=args.rows_per_file,
+            page_size=args.page_size,
+            prefer_languages=args.prefer_languages,
+            build_duckdb=not args.no_duckdb,
+            drop_remote_table=args.drop_remote_table,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
     elif args.command == 'import-bulk':

@@ -46,14 +46,54 @@ python -m patent_collector batch --input my_shards/shards/shard_0001.jsonl.gz --
 
 ## 三、如何获取官方批量专利数据包
 
-### 渠道 1：Google Patents Public Data（BigQuery，最推荐，本仓库已内置一键集成）
+### 渠道 1：Google Patents Public Data（BigQuery，最推荐，本仓库已内置两种直拉/导出模式）
 
 Google Cloud 上公开托管了与 IFI CLAIMS 合作的 **`patents-public-data.patents.publications`** 公开表：
 - **覆盖范围**：全球几乎所有国家/地区的著录项、标题、摘要、分类号（IPC/CPC）、引证；其中 **美国（US）专利** 覆盖完整的说明书全文（`description_localized`）和权利要求（`claims_localized`），部分其他局也有全文或摘要。
-- **费用**：BigQuery 自带每月 **1 TB 免费查询额度**（新注册 Google Cloud 账号通常另赠 \$300 试用金）；超额按扫描量计费（约 \$6.25/TB，导出到 Cloud Storage 下载按流量计费）。本仓库生成的 SQL 会自动按公开号里的国家码做 `country_code IN (...)` 过滤以减少扫描费用。
-- **获取与接入步骤（4 步完成）**：
-  1. 注册/登录 [Google Cloud Console](https://console.cloud.google.com/)，创建一个项目（开启 BigQuery 与 Cloud Storage API），本机安装并登录 [Google Cloud CLI (`gcloud` / `bq` / `gsutil`)](https://cloud.google.com/sdk/docs/install)。
-  2. 用本仓库为你的任意公开号清单一键生成上传 CSV、BigQuery SQL 和执行脚本：
+- **费用**：BigQuery 每月送 **1 TB 免费查询额度**（新账号另赠 \$300 试用金）；超额按扫描量计费（\$6.25/TiB）。
+
+#### 方式 1A（最省钱，推荐）：`bq-pull` 不经 Cloud Storage 直拉到本地 Parquet + DuckDB（0 出站流量费）
+
+直接通过 BigQuery API（优先 **Storage Read API**，每月前 **300 TiB 免费**、gRPC+Arrow 高速读取；中断续传自动切换 **REST `tabledata.list`** 按行号 `start_index` 精确续传，**0 提取费、0 公网出站流量费**）拉回本地，自动写成 ZSTD 压缩 Parquet 并生成 `patents.duckdb` 零拷贝视图，同时自动生成 `missing_descriptions.txt` 供爬虫补抓缺口！
+
+```sh
+# 1. 安装 BigQuery + Parquet + DuckDB 可选依赖并完成本机 ADC 登录
+python -m pip install -r requirements-bigquery.txt
+gcloud auth application-default login
+
+# 2A. 如果你已经在 BigQuery 网页里跑好了结果表，直接零 SQL 费断点直拉到本地：
+python -m patent_collector bq-pull \
+  --table YOUR_PROJECT.patent_work.matched_patents_fulltext \
+  --output bq_local \
+  --mode auto \
+  --format parquet \
+  --drop-remote-table
+
+# 2B. 或者直接传入本地公开号清单：自动上传 CSV -> dry-run 安全检查（默认上限 1000 GiB）-> 建表 -> 直拉 Parquet + DuckDB：
+python -m patent_collector bq-pull \
+  --input my_2m_patents.csv \
+  --dataset YOUR_PROJECT.patent_work \
+  --output bq_local \
+  --max-scan-gb 1000 \
+  --drop-remote-table
+
+# 若只想先免费预估扫描量与费用、不实际执行：加上 --dry-run
+
+# 3. 拉完后直接用 DuckDB 秒查 200 万件 Parquet：
+# duckdb bq_local/patents.duckdb "SELECT country_code, COUNT(*), SUM(CASE WHEN has_description THEN 1 ELSE 0 END) FROM patents GROUP BY 1;"
+
+# 4. 对 BigQuery 缺全文或未命中的剩余公开号，自动用爬虫增量补抓：
+python -m patent_collector batch \
+  --input bq_local/missing_descriptions.txt \
+  --workspace work-tail \
+  --no-save-html \
+  --proxy-file proxies.txt
+```
+
+> 暂停与断点续传：在 `bq_local/` 创建 `STOP` 文件或按 `Ctrl+C` 即可优雅停止；重新运行相同的 `bq-pull --table ... --output bq_local` 会自动读取 `pull_state.json` 的 `next_row_index` 从精确行号继续拉取，绝不重复计费。
+
+#### 方式 1B：通过 Cloud Storage 导出 `.jsonl.gz` 再导入 SQLite（`bigquery` + `import-bulk`）
+  1. 用 `bigquery` 命令生成上传 CSV、SQL 和 `bq` 执行脚本：
      ```sh
      python -m patent_collector bigquery \
        --input my_2m_patents.csv \
@@ -61,14 +101,10 @@ Google Cloud 上公开托管了与 IFI CLAIMS 合作的 **`patents-public-data.p
        --dataset YOUR_PROJECT.patent_work \
        --gcs-uri "gs://YOUR_BUCKET/patent_export/patents-*.jsonl.gz"
      ```
-  3. 执行生成的 `bq_export/run_bigquery.sh`（几分钟内完成 200 万件匹配并导出压缩 `patents-*.jsonl.gz` 到 GCS），再用 `gsutil -m cp` 下载到本地目录 `bq_downloads/`。
-  4. 导入本地工作目录，随后跑 `batch` **自动跳过已有全文的专利，只补抓缺失的尾数**（如非美专全文或最新公开号）：
+  2. 执行 `bq_export/run_bigquery.sh` 导出 `.jsonl.gz` 到 GCS 并用 `gsutil -m cp` 下载到本地 `bq_downloads/`。
+  3. 导入本地工作目录，随后跑 `batch` **自动跳过已有全文的专利，只补抓缺失的尾数**：
      ```sh
-     # 先初始化全部目标清单（确保所有公开号都在待抓池中）
-     # 再批量导入 BigQuery 结果（含全文的自动标为 complete）
      python -m patent_collector import-bulk --input bq_downloads/*.jsonl.gz --workspace work-batch
-
-     # 最后只补抓 BigQuery 缺全文的剩余项（支持代理池轮换）
      python -m patent_collector batch --workspace work-batch --no-save-html --proxy-file proxies.txt
      ```
 

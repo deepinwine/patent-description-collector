@@ -359,6 +359,9 @@ def main():
     from .profile.parser import add_subparser as add_profile_parser
     add_profile_parser(sub)
 
+    from .baseline.parser import add_subparser as add_baseline_parser
+    add_baseline_parser(sub)
+
     p = sub.add_parser('import-bulk', help='将 BigQuery 导出的 JSONL / JSONL.GZ 批量导入本地库（已含全文的项后续 batch 会自动跳过）')
     p.add_argument('-i', '--input', nargs='+', required=True, help='一个或多个 BigQuery 导出的 .jsonl / .jsonl.gz 文件')
     p.add_argument('--workspace', default='work-batch')
@@ -441,6 +444,9 @@ def main():
     elif args.command == 'profile':
         from .profile import cli as profile_cli
         return profile_cli.run(args)
+    elif args.command == 'baseline':
+        from .baseline import cli as baseline_cli
+        return baseline_cli.run(args)
     elif args.command == 'bq-pull':
         report = bq_pull.execute_and_pull(
             output_dir=args.output,

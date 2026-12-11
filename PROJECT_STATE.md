@@ -35,18 +35,18 @@ P0 先做并通过；P1、P2、P3 可并行；重型磁盘或内存任务错峰�
 |---|---|
 | PROJECT_STATE | 本文件 |
 | TASKS | `TASKS.md` |
-| ARCHITECTURE | `docs/ARCHITECTURE.md`（待建；现状概述暂见 `README.md`） |
-| ROADMAP | `docs/ROADMAP.md`（待建） |
-| DATA_DICTIONARY | `docs/DATA_DICTIONARY.md`（待建；画像库字段见 `docs/DATA_PROFILE_GUIDE.md`“索引库里有什么”） |
-| DECISIONS | `docs/DECISIONS.md`（待建） |
-| CHANGELOG | `CHANGELOG.md`（待建） |
-| RECOVERY | `docs/RECOVERY.md`（待建；采集端 B 机恢复见 `docs/RECOVER_B.md`，是另一件事） |
+| ARCHITECTURE | `docs/ARCHITECTURE.md` |
+| ROADMAP | `docs/ROADMAP.md` |
+| DATA_DICTIONARY | `docs/DATA_DICTIONARY.md`（画像库 `docs` 表的字段见 `docs/DATA_PROFILE_GUIDE.md`“索引库里有什么”） |
+| DECISIONS | `docs/DECISIONS.md` |
+| CHANGELOG | `CHANGELOG.md` |
+| RECOVERY | `docs/RECOVERY.md`（恢复步骤与演练记录；采集端 B 机恢复见 `docs/RECOVER_B.md`，是另一件事） |
 
 ## 环境（开工时实测，2026-12-11）
 
-- 仓库：`/home/jacob/Desktop/patent-description-collector`，分支 `main` @ `db50cb2`，**没有任何标签**，远端 `origin`（私有仓库，本轮不推送）。
+- 仓库：`/home/jacob/Desktop/patent-description-collector`，分支 `main`，基线 `v2.1.0` = `20f333a`（2026-12-11 建的本地标签，此前仓库没有标签），远端 `origin`（私有仓库，本轮不推送）。
 - 版本惯例：`patent_collector/__init__.py` 的 `__version__`（现为 2.0.0），README 用 v1.1.0 / v2.0 的写法；提交说明用 `feat(范围): …` / `fix(范围): …` 的中文说明。
-- Git 身份在本克隆里未配置；历史提交的作者一致，本轮提交沿用同一作者（只在仓库本地设置），不全局改。
+- Git 身份原本在本克隆里未配置；本轮提交沿用历史提交的同一作者，只在仓库本地设置，不改全局。
 - Python 3.14.4（`.venv`），duckdb 2.0.1，pyarrow 26.0.1，lxml 6.2.1，pypdf 6.21.4。
 - 两块物理盘：nvme0n1（Acer N7000 4TB，序列号 ASBK63470100872）→ `/mnt/backup`；nvme1n1（Great Wall GT70 4TB）→ `/`。没有 NAS 或外接盘挂载。
 
@@ -55,3 +55,9 @@ P0 先做并通过；P1、P2、P3 可并行；重型磁盘或内存任务错峰�
 | 时间 | 批次 | 结果 | 证据 |
 |---|---|---|---|
 | 12-11 14:40 | 开工核对 | 已读 README、Git 状态、acceptance.json 结构、磁盘布局；建 `TASKS.md`、本文件 | `TASKS.md` |
+| 12-11 14:40 | 基线前全仓测试 | `.venv/bin/python -m unittest discover -s tests` → 74 项通过，返回码 0 | `/mnt/backup/patents-public-data/phase2/p0/tests_before_baseline.log` |
+| 12-11 14:43 | 敏感信息与大文件检查 | 要提交的文件里没有密钥、账号邮箱、个人路径；最大 `rules.py` 73 KB。`.v2c/` 加入忽略，`bq_test/` 保持未跟踪 | `docs/DECISIONS.md` D-002 |
+| 12-11 14:44 | 本地基线提交与标签 | 提交 `20f333ad278e9eac5777642cd4b7be62066e31a9`，附注标签 `v2.1.0` 指向同一提交，未推送 | `git show v2.1.0` |
+| 12-11 14:53 | 快照模块 | `patent_collector/baseline/`（snapshot / verify / drill / gcs）+ 4 项测试；全仓 78 项通过（返回码 0） | `tests/test_baseline.py`、`phase2/p0/tests_phase2_commit_a.log` |
+| 12-11 14:55 | 云端现状 | 只看本地记录：14,413 个对象 618.8 GiB，最后从云端取到对象 2026-12-10T19:02Z；已花约 $74.85，保留每天 $0.53 | `/mnt/backup/patents-public-data/phase2/p0/gcs_position.json` |
+| 12-11 15:00 | 提交 | `f18f8a8`：baseline 模块、测试、TASKS / PROJECT_STATE 与 ARCHITECTURE / DATA_DICTIONARY / DECISIONS / ROADMAP / CHANGELOG | `git log` |

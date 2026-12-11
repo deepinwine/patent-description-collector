@@ -58,7 +58,7 @@ def fake_root(root):
     con.execute("CREATE TABLE field_counts AS SELECT * FROM (VALUES ('semiconductor', 4), ('cis', 2)) AS t(field, documents)")
     rl.load(con)                                   # the rule table lives in the profile database and is exported from it
     for name in ('screening_rules.csv', 'cis_direction_codes.csv'):
-        con.execute(f"COPY (SELECT * FROM rules ORDER BY rule_id) TO '{profile / 'csv' / name}' (FORMAT CSV, HEADER)")
+        con.execute(f"COPY (SELECT * FROM rules ORDER BY field, tier, rule_id) TO '{profile / 'csv' / name}' (FORMAT CSV, HEADER)")
     con.close()
     (profile / 'csv' / 'field_candidates.csv').write_text('field,documents\nsemiconductor,4\ncis,2\n', encoding='utf-8')
     (profile / 'csv' / 'documents_by_country.csv').write_text('country,documents\nUS,2\n', encoding='utf-8')

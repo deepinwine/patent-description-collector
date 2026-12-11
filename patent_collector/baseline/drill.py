@@ -76,8 +76,10 @@ def rule_rows(module):
 
 
 def csv_rule_rows(path):
+    """The profile's rule table as tuples, in rule-id order: the file itself is exported by field and tier."""
     with open(path, newline='', encoding='utf-8') as text:
-        return [tuple(row[key] for key in RULE_KEY) for row in csv.DictReader(text)]
+        rows = [tuple(row[key] for key in RULE_KEY) for row in csv.DictReader(text)]
+    return sorted(rows, key=lambda row: int(row[0]))
 
 
 def run(root, manifest_path, dest, shards=20, rules=20, meta=10, per_shard=5, skip_db=False):

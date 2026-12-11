@@ -61,3 +61,8 @@ P0 先做并通过；P1、P2、P3 可并行；重型磁盘或内存任务错峰�
 | 12-11 14:53 | 快照模块 | `patent_collector/baseline/`（snapshot / verify / drill / gcs）+ 4 项测试；全仓 78 项通过（返回码 0） | `tests/test_baseline.py`、`phase2/p0/tests_phase2_commit_a.log` |
 | 12-11 14:55 | 云端现状 | 只看本地记录：14,413 个对象 618.8 GiB，最后从云端取到对象 2026-12-10T19:02Z；已花约 $74.85，保留每天 $0.53 | `/mnt/backup/patents-public-data/phase2/p0/gcs_position.json` |
 | 12-11 15:00 | 提交 | `f18f8a8`：baseline 模块、测试、TASKS / PROJECT_STATE 与 ARCHITECTURE / DATA_DICTIONARY / DECISIONS / ROADMAP / CHANGELOG | `git log` |
+| 12-11 15:05 | 快照清单 | `baseline snapshot` → `snapshot_manifest.json`：快照号 `ab60d0d7a856ba0200cab736fb3fd7cae66606e546815cb4015825ef7bbe66e4`，画像库 SHA-256 `ff94880a…c802f`，14,413 个分片的身份表；代码提交 `dc3274f`（基线标签 `v2.1.0` = `20f333a`） | `phase2/p0/snapshot_manifest.json`、`snapshot_shards.csv.gz`、`snapshot.log` |
+| 12-11 15:05 | 核对 | `baseline verify --checksums sample --sample 20 --hash-db` → 返回码 0：分片数量、大小、修改时间、抽 20 个的校验值、画像库哈希、全部产物与元数据都没变 | `phase2/p0/verify_report.json` |
+| 12-11 14:59 | 恢复演练（第一次） | 分片、元数据、画像库、回读都通过；“规则”一步 30 条全不匹配——我拿文件行序去比按序号排序的表，是演练代码的缺陷 | `phase2/p0/drill_report_attempt1.json` |
+| 12-11 15:01 | 恢复演练（第二次，通过） | 改成按序号比对后重跑，返回码 0：20 个分片校验值一致、10 个元数据文件哈希一致、306 条规则与画像完全相同、画像库副本哈希一致（1.735 亿行、31 张表）、回读 100 个公开号全对；恢复到系统盘 `/home/jacob/patent-phase2/recovery-drill/`（共 28.1 GiB，**保留**，作为画像库在本机的第二份） | `phase2/p0/drill_report.json`、`docs/RECOVERY.md` |
+| 12-11 15:05 | P0 完成 | 八个主题都已可定位（RECOVERY.md 写完）；全仓测试通过后提交。**P1、P2、P3 可以开始** | 本文件、`TASKS.md` |

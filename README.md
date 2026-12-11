@@ -115,6 +115,31 @@ python -m patent_collector batch --input bq_local/missing_descriptions.txt --wor
 
 详见 [百万级专利采集与存储避坑指南（含 BigQuery 直拉 / USPTO / EPO / WIPO / CNIPA 获取方式）](docs/LARGE_SCALE_GUIDE.md)。
 
+### 5. 整张 Google Patents 公开表全量落地（`full-export`）
+
+不需要公开号清单，把 BigQuery 公开表 `patents-public-data.patents.publications`（约 1.7 亿行、全部字段）原样下载到本地 Parquet：
+免费 Extract Job → Cloud Storage → 断点续传 → DuckDB 视图。带预算硬停、对象 generation 绑定和 CRC32C 校验，全程不执行 SQL。
+
+```sh
+python -m patent_collector full-export preflight --root /mnt/backup/patents-public-data --bucket YOUR_BUCKET
+python -m patent_collector full-export export     --root /mnt/backup/patents-public-data --bucket YOUR_BUCKET
+python -m patent_collector full-export download   --root /mnt/backup/patents-public-data --bucket YOUR_BUCKET
+python -m patent_collector full-export verify     --root /mnt/backup/patents-public-data --full --effective-text
+python -m patent_collector full-export catalog    --root /mnt/backup/patents-public-data
+```
+
+详见 [全量下载指南（费用模型、断点续传、验收与清理）](docs/FULL_EXPORT_GUIDE.md)。
+
+### 6. 本地全量数据的数据画像（`profile`，v2.1 新增）
+
+对已落地的本地 Parquet 做一次画像，全部计算在本地 DuckDB 上完成，不提交 BigQuery 查询、不改原始文件：各国文献量与有效文本覆盖率、同族、各字段实际压缩容量、半导体等领域的三层候选与新旧分类号代际、CIS 各方向、中日韩欧缺全文清单。只全扫描一遍，其余统计都读抽取出的索引库（带分片、行组、组内行号的定位信息）。
+
+```sh
+python -m patent_collector profile all --root /mnt/backup/patents-public-data
+```
+
+详见 [数据画像使用指南](docs/DATA_PROFILE_GUIDE.md)。
+
 ---
 
 ## 原有固定总表与双机分片流程（完全兼容）

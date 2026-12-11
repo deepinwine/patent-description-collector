@@ -353,6 +353,12 @@ def main():
     p.add_argument('--no-duckdb', action='store_true', help='跳过自动生成 patents.duckdb 视图')
     p.add_argument('--drop-remote-table', action='store_true', help='全部拉取完成后自动删除 BigQuery 临时结果表以省存储费')
 
+    from .full_export.parser import add_subparser as add_full_export_parser
+    add_full_export_parser(sub)
+
+    from .profile.parser import add_subparser as add_profile_parser
+    add_profile_parser(sub)
+
     p = sub.add_parser('import-bulk', help='将 BigQuery 导出的 JSONL / JSONL.GZ 批量导入本地库（已含全文的项后续 batch 会自动跳过）')
     p.add_argument('-i', '--input', nargs='+', required=True, help='一个或多个 BigQuery 导出的 .jsonl / .jsonl.gz 文件')
     p.add_argument('--workspace', default='work-batch')
@@ -429,6 +435,12 @@ def main():
             gcs_uri=args.gcs_uri,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == 'full-export':
+        from .full_export import cli as full_export_cli
+        return full_export_cli.run(args)
+    elif args.command == 'profile':
+        from .profile import cli as profile_cli
+        return profile_cli.run(args)
     elif args.command == 'bq-pull':
         report = bq_pull.execute_and_pull(
             output_dir=args.output,

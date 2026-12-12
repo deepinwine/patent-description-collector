@@ -9,6 +9,12 @@ def connect(path):
  CREATE TABLE IF NOT EXISTS inputs(publication TEXT,source_file TEXT,source_row INTEGER,PRIMARY KEY(source_file,source_row));
  CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY,publication TEXT NOT NULL,language TEXT,source_url TEXT,source_file TEXT,source_sha256 TEXT NOT NULL,description_sha256 TEXT NOT NULL,description_text TEXT NOT NULL,paragraphs_json TEXT NOT NULL,retrieved_at TEXT NOT NULL,method TEXT NOT NULL,UNIQUE(publication,description_sha256));
  CREATE INDEX IF NOT EXISTS documents_publication ON documents(publication);
+ CREATE TABLE IF NOT EXISTS patent_figures(
+  publication TEXT NOT NULL REFERENCES patents(publication), source_url TEXT NOT NULL,
+  sequence INTEGER NOT NULL, media_type TEXT NOT NULL, byte_count INTEGER NOT NULL,
+  sha256 TEXT NOT NULL, image_bytes BLOB NOT NULL,
+  PRIMARY KEY(publication, source_url)
+ );
  CREATE TABLE IF NOT EXISTS attempts(id INTEGER PRIMARY KEY,publication TEXT,attempted_at TEXT,url TEXT,http_status INTEGER,outcome TEXT,detail TEXT);
  CREATE INDEX IF NOT EXISTS attempts_publication ON attempts(publication);
  CREATE TABLE IF NOT EXISTS classifications(id INTEGER PRIMARY KEY,publication TEXT,taxonomy_version TEXT,level1 TEXT,level2 TEXT,level3 TEXT,evidence_document_id INTEGER,evidence_paragraph_ids_json TEXT,reason TEXT,review_status TEXT,created_at TEXT);
@@ -163,6 +169,12 @@ def export_zip(c,path,workspace=None,text_mode='all'):
      pdf_path=pdf_path if pdf_path.is_absolute() else ws/pdf_path
      if pdf_path.exists() and pdf_path.is_file() and pdf_path.name not in added_pdfs:
       zf.write(pdf_path,arcname=f'pdf/{pdf_path.name}');added_pdfs.add(pdf_path.name)
+   if c.execute("SELECT 1 FROM sqlite_master WHERE name='patent_figures'").fetchone():
+    extensions={'image/png':'png','image/jpeg':'jpg','image/gif':'gif','image/tiff':'tiff'}
+    for pub,sequence,media_type,sha,data in c.execute(
+     'SELECT publication,sequence,media_type,sha256,image_bytes FROM patent_figures ORDER BY publication,sequence'
+    ):
+     zf.writestr(f'figures/{pub}/{sequence:03d}-{sha}.{extensions[media_type]}',data)
    sf.flush();ff.flush();jf.flush()
    zf.write(summary_path,arcname='summary.csv')
    zf.write(fail_path,arcname='failures.csv')
@@ -210,6 +222,8 @@ def merge_databases(target,sources):
       mapping[row['id']]=save_document(out,d,destination,d['method']);report['documents_added']+=int(not existing)
      if src.execute("SELECT 1 FROM sqlite_master WHERE name='identifier_resolutions'").fetchone():
       for row in src.execute('SELECT * FROM identifier_resolutions'):out.execute('INSERT OR IGNORE INTO identifier_resolutions VALUES(?,?,?,?)',tuple(row))
+     if src.execute("SELECT 1 FROM sqlite_master WHERE name='patent_figures'").fetchone():
+      out.executemany('INSERT OR IGNORE INTO patent_figures VALUES(?,?,?,?,?,?,?)',src.execute('SELECT * FROM patent_figures'))
      for row in src.execute('SELECT * FROM classifications'):
       item=dict(row);item.pop('id');evidence=item['evidence_document_id']
       if evidence is not None:

@@ -91,6 +91,7 @@ def run(args):
         require_alias_dates=True,
         allow_kind_redirect=False,
         download_pdf=args.download_pdf,
+        download_figures=args.download_figures,
         save_html=not args.no_save_html,
         save_page_meta=False,
         proxies=proxy_list or None,
@@ -198,6 +199,7 @@ def batch(args):
                 require_alias_dates=args.strict_alias_dates,
                 allow_kind_redirect=not args.strict_kind_code,
                 download_pdf=args.download_pdf,
+                download_figures=args.download_figures,
                 save_html=not args.no_save_html,
                 save_page_meta=True,
                 proxies=proxy_list or None,
@@ -265,6 +267,7 @@ def batch(args):
         require_alias_dates=args.strict_alias_dates,
         allow_kind_redirect=not args.strict_kind_code,
         download_pdf=args.download_pdf,
+        download_figures=args.download_figures,
         save_html=not args.no_save_html,
         save_page_meta=True,
         proxies=proxy_list or None,
@@ -302,6 +305,7 @@ def main():
     p.add_argument('--max-access-pauses', type=int, default=3)
     p.add_argument('--retry-failures', action='store_true')
     p.add_argument('--download-pdf', action='store_true', help='同时下载页面提供的官方专利 PDF（支持对已完成项补下）')
+    p.add_argument('--download-figures', action='store_true', help='下载并保存页面附图缩略图，支持已完成项回填')
     p.add_argument('--no-save-html', action='store_true', help='不落盘原始 html.gz 缓存（大幅节省百万级任务的磁盘空间和文件数）')
     p.add_argument('--strict-alias-dates', action='store_true', help='严格要求日期元数据才执行韩/日编号格式兼容')
     p.add_argument('--strict-kind-code', action='store_true', help='禁用无种类码公开号（如 US7654321）的自动重定向解析')
@@ -401,6 +405,7 @@ def main():
             p.add_argument('--publications-file')
             p.add_argument('--retry-failures', action='store_true')
             p.add_argument('--download-pdf', action='store_true')
+            p.add_argument('--download-figures', action='store_true', help='下载并保存页面附图缩略图，支持已完成项回填')
             p.add_argument('--no-save-html', action='store_true')
             p.add_argument('--proxy', help='HTTP 代理地址（留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
             p.add_argument('--proxy-file', help='代理列表文件（每行一个代理地址）')

@@ -8,6 +8,7 @@ import os
 import pathlib
 import time
 from . import store, tasks
+from .figures import save_figures
 from .identifiers import fetch_description
 from .network import AccessLimited, NetworkFailure, PersistentHTTP
 from .pdf_text import download_official_pdf, fallback as pdf_fallback
@@ -176,6 +177,7 @@ def collect_publications(
     require_alias_dates=True,
     allow_kind_redirect=False,
     download_pdf=False,
+    download_figures=False,
     save_html=True,
     save_page_meta=False,
     proxy=None,
@@ -325,6 +327,8 @@ def collect_publications(
                         require_alias_dates=require_alias_dates,
                         allow_kind_redirect=allow_kind_redirect,
                     )
+                    if download_figures and result.get('identifier_resolution'):
+                        collect_figures(pub, result['body'], result['requested_url'])
                     result = pdf_fallback(
                         result,
                         pub,
@@ -451,6 +455,59 @@ def collect_publications(
                 return False
             return True
 
+        def collect_figures(pub, body, url):
+            active_proxy = getattr(transport, 'current_proxy', None) or proxy
+            count, errors, complete = save_figures(
+                c, pub, body, proxy=active_proxy, delay=delay, stopped=stopped,
+            )
+            outcome = 'figures_complete' if complete else 'figures_incomplete'
+            c.execute(
+                'INSERT INTO attempts(publication,attempted_at,url,outcome,detail) VALUES(?,?,?,?,?)',
+                (pub, store.now(), url, outcome, json.dumps({'added': count, 'errors': errors})),
+            )
+
+        def backfill_figures():
+            if not download_figures:
+                return True
+            attempted = 0
+            for pub in active_publications:
+                if stopped():
+                    return False
+                if limit and attempted >= limit:
+                    break
+                row = c.execute("""
+                    SELECT metadata_json FROM patents WHERE publication=? AND status='complete'
+                    AND NOT EXISTS (SELECT 1 FROM attempts
+                                    WHERE publication=? AND outcome='figures_complete')
+                """, (pub, pub)).fetchone()
+                if not row:
+                    continue
+                attempted += 1
+                cached = c.execute("""
+                    SELECT source_file,source_sha256,source_url FROM documents
+                    WHERE publication=? AND method='google_patents_http_keepalive' ORDER BY id DESC LIMIT 1
+                """, (pub,)).fetchone()
+                if cached and cached[0].endswith('.html.gz'):
+                    try:
+                        with gzip.open(workspace / cached[0], 'rb') as saved:
+                            body = saved.read()
+                    except (OSError, EOFError):
+                        body = b''
+                    if hashlib.sha256(body).hexdigest() == cached[1]:
+                        collect_figures(pub, body, cached[2])
+                        c.commit()
+                        continue
+                result = fetch_description(
+                    pub, json.loads(row[0]), transport.request,
+                    require_alias_dates=require_alias_dates, allow_kind_redirect=allow_kind_redirect,
+                )
+                if result.get('identifier_resolution'):
+                    collect_figures(pub, result['body'], result['requested_url'])
+                    c.commit()
+                if delay > 0 and not sleep_interruptible(delay):
+                    return False
+            return True
+
         def backfill_missing_pdfs():
             """Download official PDFs for already-completed patents using stored pdf_url or cached HTML."""
             if not download_pdf:
@@ -507,7 +564,7 @@ def collect_publications(
 
         try:
             emit('running')
-            success = backfill_missing_pdfs()
+            success = backfill_missing_pdfs() and backfill_figures()
             if success:
                 for round_number in range(retry_rounds + 1):
                     pending = []

@@ -115,6 +115,10 @@ python -m patent_collector batch --input bq_local/missing_descriptions.txt --wor
 
 详见 [百万级专利采集与存储避坑指南（含 BigQuery 直拉 / USPTO / EPO / WIPO / CNIPA 获取方式）](docs/LARGE_SCALE_GUIDE.md)。
 
+### 采集附图
+
+给 `batch` 或 `run` 加 `--download-figures`，可将 Google Patents 页面提供的附图缩略图保存到 SQLite 的 `patent_figures` 表。沿用相同工作目录重跑会回填已完成专利的附图，优先使用已有的 HTML 缓存。通过 `--export-zip` 导出的附图位于 `figures/`，数据库合并也会保留附图。需要官方 PDF（包含原始附图页，如发布文本提供）时，同时加 `--download-pdf`。
+
 ### 5. 整张 Google Patents 公开表全量落地（`full-export`）
 
 不需要公开号清单，把 BigQuery 公开表 `patents-public-data.patents.publications`（约 1.7 亿行、全部字段）原样下载到本地 Parquet：

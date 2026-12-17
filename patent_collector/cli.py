@@ -205,10 +205,10 @@ def batch(args):
                 proxies=proxy_list or None,
                 transport_factory=PersistentHTTP,
             )
-            _export_after_batch(shard_db, shard_ws, args, suffix='_' + shard['name'])
             if code != 0:
                 overall_code = code
                 break
+            _export_after_batch(shard_db, shard_ws, args, suffix='_' + shard['name'])
         return overall_code
 
     if args.input or args.publications:
@@ -274,7 +274,8 @@ def batch(args):
         transport_factory=PersistentHTTP,
     )
 
-    _export_after_batch(db, workspace, args)
+    if code == 0:
+        _export_after_batch(db, workspace, args)
     return code
 
 
@@ -301,16 +302,16 @@ def main():
     p.add_argument('--retry-rounds', type=int, default=2)
     p.add_argument('--network-pause', type=int, default=300)
     p.add_argument('--max-network-pauses', type=int, default=12)
-    p.add_argument('--access-pause', type=int, default=1800)
-    p.add_argument('--max-access-pauses', type=int, default=3)
+    p.add_argument('--access-pause', type=int, default=1800, help='受限后最短暂停秒数，遵守更长的 Retry-After，不自动重启')
+    p.add_argument('--max-access-pauses', type=int, default=1, help='兼容旧参数，首次受限即停止')
     p.add_argument('--retry-failures', action='store_true')
     p.add_argument('--download-pdf', action='store_true', help='同时下载页面提供的官方专利 PDF（支持对已完成项补下）')
     p.add_argument('--download-figures', action='store_true', help='下载并保存页面附图缩略图，支持已完成项回填')
     p.add_argument('--no-save-html', action='store_true', help='不落盘原始 html.gz 缓存（大幅节省百万级任务的磁盘空间和文件数）')
     p.add_argument('--strict-alias-dates', action='store_true', help='严格要求日期元数据才执行韩/日编号格式兼容')
     p.add_argument('--strict-kind-code', action='store_true', help='禁用无种类码公开号（如 US7654321）的自动重定向解析')
-    p.add_argument('--proxy', help='HTTP 代理地址（支持逗号分隔多个代理自动轮换；留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
-    p.add_argument('--proxy-file', help='代理列表文件（每行一个代理地址，触发限流时自动切换）')
+    p.add_argument('--proxy', help='HTTP 代理地址（多项时仅使用首项，留空读取 HTTPS_PROXY/HTTP_PROXY）')
+    p.add_argument('--proxy-file', help='代理列表文件（仅使用首项，遇到访问限制立即停止）')
     p.add_argument('--chunk-size', type=int, default=0, help='按每 N 件自动切分多个独立子分片库（建议大任务设为 50000）')
     p.add_argument('--shards', help='配合 --chunk-size 指定只运行部分分片，如 1 或 1-4 或 1,3,5')
     p.add_argument('--text-mode', choices=['all', 'original', 'translated'], default='all', help='导出 CSV/ZIP 时的正文语言模式')
@@ -400,15 +401,15 @@ def main():
             p.add_argument('--retry-rounds', type=int, default=2)
             p.add_argument('--network-pause', type=int, default=300)
             p.add_argument('--max-network-pauses', type=int, default=12)
-            p.add_argument('--access-pause', type=int, default=1800)
-            p.add_argument('--max-access-pauses', type=int, default=3)
+            p.add_argument('--access-pause', type=int, default=1800, help='受限后最短暂停秒数，遵守更长的 Retry-After，不自动重启')
+            p.add_argument('--max-access-pauses', type=int, default=1, help='兼容旧参数，首次受限即停止')
             p.add_argument('--publications-file')
             p.add_argument('--retry-failures', action='store_true')
             p.add_argument('--download-pdf', action='store_true')
             p.add_argument('--download-figures', action='store_true', help='下载并保存页面附图缩略图，支持已完成项回填')
             p.add_argument('--no-save-html', action='store_true')
             p.add_argument('--proxy', help='HTTP 代理地址（留空自动读取 HTTPS_PROXY/HTTP_PROXY）')
-            p.add_argument('--proxy-file', help='代理列表文件（每行一个代理地址）')
+            p.add_argument('--proxy-file', help='代理列表文件（仅使用首项，遇到访问限制立即停止）')
 
     p = sub.add_parser('merge')
     p.add_argument('--target', required=True)

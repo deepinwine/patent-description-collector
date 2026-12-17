@@ -4,15 +4,12 @@ import json
 import os
 import pathlib
 import ssl
-import subprocess
-import tempfile
 import time
 import urllib.parse
 import urllib.request
 
-
-class AccessLimited(Exception):
-    pass
+from . import access
+from .access import AccessLimited
 
 
 class NetworkFailure(Exception):
@@ -122,6 +119,8 @@ def parse_proxies(proxy=None, proxies=None, proxy_file=None):
 class PersistentHTTP:
     def __init__(self, factory=None, proxy=None, proxies=None):
         self.connection = None
+        self.min_interval = 0.0
+        self.last_request = None
         self.proxies = parse_proxies(proxy=proxy, proxies=proxies)
         self._proxy_index = 0
         self._rotations_since_success = 0
@@ -153,79 +152,92 @@ class PersistentHTTP:
         self.connection = None
 
     def request(self, url):
-        current_url = url
-        status = 0
-        body = b''
-        for _ in range(4):
-            parsed = urllib.parse.urlsplit(current_url)
-            if parsed.scheme != 'https' or parsed.hostname != 'patents.google.com':
-                raise ValueError('Unexpected source URL')
+        visited = set()
+        while True:
+            parsed = access.patent_url(url)
+            visited.add(url)
+            if self.last_request is not None:
+                remaining = self.last_request + self.min_interval - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+            access.before_request()
+            self.last_request = time.monotonic()
             try:
                 if self.connection is None:
                     self.connection = self.factory()
                 self.connection.request(
                     'GET',
                     parsed.path + ('?' + parsed.query if parsed.query else ''),
-                    headers={'User-Agent': 'Mozilla/5.0', 'Connection': 'keep-alive'},
+                    headers={'User-Agent': 'PatentDescriptionCollector/1.0', 'Connection': 'keep-alive'},
                 )
                 response = self.connection.getresponse()
-                body = response.read()
                 status = response.status
+                header = getattr(response, 'getheader', lambda name: None)
+                retry = access.retry_seconds(header('Retry-After'))
+                if status in access.REDIRECTS:
+                    target, reason = access.redirect_target(url, header('Location'), visited)
+                    # No redirect body, Location or cookies are retained.
+                    self.close()
+                    if target and len(visited) < 4 and not retry:
+                        url = target
+                        continue
+                    reason = reason or ('retry_after' if retry else 'redirect_limit')
+                else:
+                    reason = access.access_reason(status, b'')
+                    if retry and status >= 400:
+                        reason = reason or 'retry_after'
+                if reason:
+                    self.close()
+                    raise AccessLimited(reason, status, reason=reason, retry_after=retry)
+                body = response.read()
                 if response.will_close:
                     self.close()
-                if status in (301, 302, 303, 307, 308):
-                    location = response.getheader('Location') if hasattr(response, 'getheader') else None
-                    if location:
-                        next_url = urllib.parse.urljoin(current_url, location)
-                        next_parsed = urllib.parse.urlsplit(next_url)
-                        if next_parsed.scheme == 'https' and next_parsed.hostname == 'patents.google.com':
-                            current_url = next_url
-                            continue
-                if status not in (403, 429, 503):
-                    self._rotations_since_success = 0
+                reason = access.access_reason(status, body)
+                if reason:
+                    self.close()
+                    raise AccessLimited(reason, status, reason=reason, retry_after=retry)
+                self._rotations_since_success = 0
                 return 0, status, body, ''
-            except (OSError, http.client.HTTPException) as e:
+            except (OSError, http.client.HTTPException) as error:
                 self.close()
+                # HTTP exception text can contain a raw status line or URL.
                 return (
-                    35 if isinstance(e, ssl.SSLError) else 28 if isinstance(e, TimeoutError) else 56,
-                    0,
-                    b'',
-                    str(e)[:1000],
+                    35 if isinstance(error, ssl.SSLError) else 28 if isinstance(error, TimeoutError) else 56,
+                    0, b'', type(error).__name__,
                 )
-        return 0, status, body, ''
 
 
 def curl_request(url):
-    with tempfile.TemporaryDirectory(prefix='ocf-fetch-') as temp:
-        body = pathlib.Path(temp) / 'body.html'
-        result = subprocess.run(
-            [
-                '/usr/bin/curl', '--silent', '--show-error', '--location',
-                '--connect-timeout', '15', '--max-time', '45',
-                '--user-agent', 'Mozilla/5.0',
-                '--output', str(body), '--write-out', '%{http_code}', url,
-            ],
-            capture_output=True,
-        )
-        code = int(result.stdout.decode().strip() or '0')
-        return (
-            result.returncode,
-            code,
-            body.read_bytes() if body.exists() else b'',
-            result.stderr.decode(errors='replace')[:1000],
-        )
+    """Compatibility entry point using the same redirect policy as batch jobs."""
+    client = PersistentHTTP()
+    try:
+        return client.request(url)
+    finally:
+        client.close()
 
 
 def retrieve(url, request, pause=time.sleep):
     events = []
     for attempt in range(1, 4):
-        rc, code, body, detail = request(url)
-        events.append({'attempt': attempt, 'curl_exit': rc, 'http_status': code, 'bytes': len(body), 'detail': detail})
-        if code in (403, 429, 503):
-            raise AccessLimited(json.dumps(events, ensure_ascii=False))
-        if rc == 0:
+        retry = 0
+        try:
+            rc, code, body, detail = request(url)
+            # Also protect callers that inject a different four-tuple transport.
+            reason = access.access_reason(code, body)
+        except AccessLimited as exc:
+            rc, code, body, detail = 0, exc.status, b'', ''
+            reason, retry = exc.reason, exc.retry_after
+        event = {'attempt': attempt, 'curl_exit': rc, 'http_status': code,
+                 'bytes': len(body), 'detail': reason or detail}
+        events.append(event)
+        if reason:
+            access.signal_pool()
+            if retry:
+                event['retry_after_seconds'] = retry
+            raise AccessLimited(json.dumps(events), code, reason=reason, retry_after=retry)
+        if rc == 0 and code not in (408, 500, 502, 504):
             return {'http_status': code, 'body': body, 'events': events}
-        if rc not in (6, 7, 18, 28, 35, 52, 55, 56):
+        if rc and rc not in (6, 7, 18, 28, 35, 52, 55, 56):
             break
         if attempt < 3:
             pause(3 * attempt)

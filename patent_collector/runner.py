@@ -7,7 +7,7 @@ import json
 import os
 import pathlib
 import time
-from . import store, tasks
+from . import access, store, tasks
 from .figures import save_figures
 from .identifiers import fetch_description
 from .network import AccessLimited, NetworkFailure, PersistentHTTP
@@ -172,7 +172,7 @@ def collect_publications(
     network_pause=300,
     max_network_pauses=12,
     access_pause=1800,
-    max_access_pauses=3,
+    max_access_pauses=1,
     retry_failures=False,
     require_alias_dates=True,
     allow_kind_redirect=False,
@@ -188,7 +188,7 @@ def collect_publications(
     on_progress=None,
     quiet=False,
 ):
-    """Run the resumable patent description collection loop."""
+    """Run collection. max_access_pauses is accepted for compatibility, always stop on first block."""
     workspace = pathlib.Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     db_path = pathlib.Path(db_path).resolve()
@@ -233,7 +233,6 @@ def collect_publications(
         }
         network_streak = 0
         network_pauses = 0
-        access_pauses = 0
         processed_limit = 0
 
         def stopped():
@@ -308,124 +307,124 @@ def collect_publications(
             emit('running')
             return True
 
+        def pause_access(pub, exc):
+            # Keep a durable deadline even if the supervisor restarts the process.
+            seconds = max(0, access_pause, exc.retry_after)
+            hold = {
+                'access_reason': exc.reason, 'http_status': exc.status, 'publication': pub,
+                'not_before': time.time() + seconds,
+            }
+            write_json(workspace / access.PAUSE_FILE, hold)
+            url = 'https://patents.google.com/patent/' + pub + '/en'
+            c.execute(
+                'INSERT INTO attempts(publication,attempted_at,url,http_status,outcome,detail) VALUES(?,?,?,?,?,?)',
+                (pub, store.now(), url, exc.status, 'blocked', str(exc)),
+            )
+            c.commit()
+            access.signal_pool()
+            transport.close()
+            progress['requested'] += 1
+            progress['errors'] += 1
+            emit('paused_access_limit', retry_after_seconds=seconds, **hold)
+            return False
+
         def attempt(pub):
-            nonlocal network_streak, network_pauses, access_pauses, processed_limit
+            nonlocal network_streak, network_pauses, processed_limit
             url = 'https://patents.google.com/patent/' + pub + '/en'
             progress['current_publication'] = pub
-            while True:
-                if stopped():
-                    emit('stopped')
-                    return False
-                try:
-                    metadata = json.loads(
-                        c.execute('SELECT metadata_json FROM patents WHERE publication=?', (pub,)).fetchone()[0]
-                    )
-                    result = fetch_description(
-                        pub,
-                        metadata,
-                        transport.request,
-                        require_alias_dates=require_alias_dates,
-                        allow_kind_redirect=allow_kind_redirect,
-                    )
-                    if download_figures and result.get('identifier_resolution'):
-                        collect_figures(pub, result['body'], result['requested_url'])
-                    result = pdf_fallback(
-                        result,
-                        pub,
-                        workspace,
-                        require_alias_dates=require_alias_dates,
-                        proxy=proxy,
-                    )
-                    code = result['http_status']
-                    raw = result['body']
-                    url = result['requested_url']
-                    if code != 200:
-                        outcome = 'not_found' if code == 404 else 'http_error'
-                        detail = json.dumps(result['events'])
+            if stopped():
+                emit('stopped')
+                return False
+            try:
+                metadata = json.loads(
+                    c.execute('SELECT metadata_json FROM patents WHERE publication=?', (pub,)).fetchone()[0]
+                )
+                result = fetch_description(
+                    pub,
+                    metadata,
+                    transport.request,
+                    require_alias_dates=require_alias_dates,
+                    allow_kind_redirect=allow_kind_redirect,
+                )
+                if download_figures and result.get('identifier_resolution'):
+                    collect_figures(pub, result['body'], result['requested_url'])
+                result = pdf_fallback(
+                    result,
+                    pub,
+                    workspace,
+                    require_alias_dates=require_alias_dates,
+                    proxy=proxy,
+                )
+                code = result['http_status']
+                raw = result['body']
+                url = result['requested_url']
+                if code != 200:
+                    outcome = 'not_found' if code == 404 else 'http_error'
+                    detail = json.dumps(result['events'])
+                else:
+                    raw_sha = hashlib.sha256(raw).hexdigest()
+                    if save_html:
+                        name = f'html/{raw_sha[:2]}/{raw_sha[2:4]}/{pub}.{raw_sha}.html.gz'
+                        local = workspace / name
+                        local.parent.mkdir(parents=True, exist_ok=True)
+                        with gzip.open(local, 'wb') as f:
+                            f.write(raw)
                     else:
-                        raw_sha = hashlib.sha256(raw).hexdigest()
-                        if save_html:
-                            name = f'html/{raw_sha[:2]}/{raw_sha[2:4]}/{pub}.{raw_sha}.html.gz'
-                            local = workspace / name
-                            local.parent.mkdir(parents=True, exist_ok=True)
-                            with gzip.open(local, 'wb') as f:
-                                f.write(raw)
-                        else:
-                            name = f'discarded:{raw_sha}'
-                        pdf_file = result.get('pdf_source_file')
-                        active_proxy = getattr(transport, 'current_proxy', None) or proxy
-                        if download_pdf and not pdf_file and result.get('identifier_resolution'):
-                            pdf_file = download_official_pdf(result, pub, workspace, proxy=active_proxy)
-                        if save_page_meta or pdf_file:
-                            store.save_page_metadata(c, pub, result.get('page_metadata'), pdf_file=pdf_file)
-                        d = result.get('document')
-                        if d:
-                            store.save_document(
-                                c,
-                                d,
-                                result.get('pdf_source_file', name)
-                                if result.get('document_method') == 'google_patents_pdf_text'
-                                else name,
-                                result.get('document_method', 'google_patents_http_keepalive'),
-                            )
-                            outcome = 'complete'
-                            detail = json.dumps(
-                                {
-                                    'events': result['events'],
-                                    'characters': len(d['description_text']),
-                                    'paragraphs': len(d['paragraphs']),
-                                    'identifier_resolution': result.get('identifier_resolution'),
-                                    **({'pdf_file': pdf_file} if pdf_file else {}),
-                                },
-                                ensure_ascii=False,
-                            )
-                            progress['newly_complete'] += 1
-                        else:
-                            reason = result.get('error', 'no_description')
-                            outcome = (
-                                'no_description'
-                                if reason in ('no_description', 'description_too_short', 'description_placeholder')
-                                else 'identity_mismatch'
-                                if reason.startswith(('identity', 'publication_mismatch'))
-                                else 'parse_error'
-                            )
-                            detail = json.dumps(
-                                {
-                                    'reason': reason,
-                                    'events': result['events'],
-                                    'identifier_resolution': result.get('identifier_resolution'),
-                                    'pdf_url': result.get('pdf_url'),
-                                    'pdf_error': result.get('pdf_error'),
-                                    **({'pdf_file': pdf_file} if pdf_file else {}),
-                                },
-                                ensure_ascii=False,
-                            )
-                    break
-                except AccessLimited as e:
-                    c.execute(
-                        'INSERT INTO attempts(publication,attempted_at,url,outcome,detail) VALUES(?,?,?,?,?)',
-                        (pub, store.now(), url, 'blocked', str(e)),
-                    )
-                    c.commit()
-                    transport.close()
-                    if hasattr(transport, 'rotate_proxy') and transport.rotate_proxy():
-                        emit('running')
-                        if delay > 0 and not sleep_interruptible(min(delay, 2.0)):
-                            emit('stopped')
-                            return False
-                        continue
-                    access_pauses += 1
-                    if access_pauses >= max_access_pauses:
-                        emit('paused_access_limit')
-                        return False
-                    if not wait(access_pause * access_pauses, 'waiting_access_limit'):
-                        emit('stopped')
-                        return False
-                except NetworkFailure as e:
-                    outcome = 'network_error'
-                    detail = str(e)
-                    code = None
-                    break
+                        name = f'discarded:{raw_sha}'
+                    pdf_file = result.get('pdf_source_file')
+                    active_proxy = getattr(transport, 'current_proxy', None) or proxy
+                    if download_pdf and not pdf_file and result.get('identifier_resolution'):
+                        pdf_file = download_official_pdf(result, pub, workspace, proxy=active_proxy)
+                    if save_page_meta or pdf_file:
+                        store.save_page_metadata(c, pub, result.get('page_metadata'), pdf_file=pdf_file)
+                    d = result.get('document')
+                    if d:
+                        store.save_document(
+                            c,
+                            d,
+                            result.get('pdf_source_file', name)
+                            if result.get('document_method') == 'google_patents_pdf_text'
+                            else name,
+                            result.get('document_method', 'google_patents_http_keepalive'),
+                        )
+                        outcome = 'complete'
+                        detail = json.dumps(
+                            {
+                                'events': result['events'],
+                                'characters': len(d['description_text']),
+                                'paragraphs': len(d['paragraphs']),
+                                'identifier_resolution': result.get('identifier_resolution'),
+                                **({'pdf_file': pdf_file} if pdf_file else {}),
+                            },
+                            ensure_ascii=False,
+                        )
+                        progress['newly_complete'] += 1
+                    else:
+                        reason = result.get('error', 'no_description')
+                        outcome = (
+                            'no_description'
+                            if reason in ('no_description', 'description_too_short', 'description_placeholder')
+                            else 'identity_mismatch'
+                            if reason.startswith(('identity', 'publication_mismatch'))
+                            else 'parse_error'
+                        )
+                        detail = json.dumps(
+                            {
+                                'reason': reason,
+                                'events': result['events'],
+                                'identifier_resolution': result.get('identifier_resolution'),
+                                'pdf_url': result.get('pdf_url'),
+                                'pdf_error': result.get('pdf_error'),
+                                **({'pdf_file': pdf_file} if pdf_file else {}),
+                            },
+                            ensure_ascii=False,
+                        )
+            except AccessLimited as e:
+                return pause_access(pub, e)
+            except NetworkFailure as e:
+                outcome = 'network_error'
+                detail = str(e)
+                code = None
 
             c.execute(
                 'INSERT INTO attempts(publication,attempted_at,url,http_status,outcome,detail) VALUES(?,?,?,?,?,?)',
@@ -497,10 +496,13 @@ def collect_publications(
                         collect_figures(pub, body, cached[2])
                         c.commit()
                         continue
-                result = fetch_description(
-                    pub, json.loads(row[0]), transport.request,
-                    require_alias_dates=require_alias_dates, allow_kind_redirect=allow_kind_redirect,
-                )
+                try:
+                    result = fetch_description(
+                        pub, json.loads(row[0]), transport.request,
+                        require_alias_dates=require_alias_dates, allow_kind_redirect=allow_kind_redirect,
+                    )
+                except AccessLimited as e:
+                    return pause_access(pub, e)
                 if result.get('identifier_resolution'):
                     collect_figures(pub, result['body'], result['requested_url'])
                     c.commit()
@@ -563,6 +565,13 @@ def collect_publications(
             return True
 
         try:
+            if isinstance(transport, PersistentHTTP):
+                transport.min_interval = max(0, delay)
+            hold = access.active_pause(workspace)
+            if hold:
+                if hold['access_reason'] != 'pool_paused':
+                    emit('paused_access_limit', **hold)
+                return 2
             emit('running')
             success = backfill_missing_pdfs() and backfill_figures()
             if success:
@@ -592,7 +601,9 @@ def collect_publications(
                             break
                     if not success:
                         break
-            if success:
+            if (success or progress['state'] == 'limit_reached') and progress['requested'] and not progress['task_complete']:
+                emit('finished_empty')
+            elif success:
                 emit('finished' if progress['task_remaining'] == 0 else 'finished_with_gaps')
             with (workspace / 'failures.csv').open('w', encoding='utf-8-sig', newline='') as f:
                 writer = csv.writer(f)
@@ -605,6 +616,9 @@ def collect_publications(
                         ).fetchone()
                         writer.writerow([pub, *(row or ('not_attempted', None, ''))])
             return 0 if progress['state'] in ('finished', 'finished_with_gaps', 'limit_reached') else 2
+        except access.PoolPaused:
+            emit('stopped', access_reason='pool_paused')
+            return 2
         except KeyboardInterrupt:
             emit('stopped')
             return 2

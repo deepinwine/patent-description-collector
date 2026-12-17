@@ -39,8 +39,11 @@ python -m patent_collector split --input my_2m_patents.csv --output my_shards --
 python -m patent_collector batch --input my_shards/shards/shard_0001.jsonl.gz --workspace work-s1 --no-save-html
 ```
 
-### 3. 避免单 IP 爬 70 天及触发限流：官方批量公开集 + 增量补抓 + 代理池
-对于 200 万件清单，推荐 **“先用 BigQuery / 专利局批量数据包几小时拉走大部分，再用本工具自动补抓剩余缺口”** 的混合流程；需要网页补抓时可配合 `--proxy-file` 代理池在触发 403/429/503 时自动切换代理。
+### 3. 先导入批量数据，再补缺失正文
+
+按完整公开号核对 BigQuery 和专利局批量数据，先通过 `import-bulk` 导入可用全文。对仍有缺口且允许访问的记录再用 `batch` 补采。`--proxy-file` 只使用第一个地址。遇到验证或访问限制时保存断点并停止，详见 [暂停与恢复](../README.md#查看进度停止和恢复)。
+
+共享同一 `PATENT_POOL_DIR` 的任务在请求前检查 `PAUSED-access`。任一任务受限时创建该标记，已经发出的请求仍可能完成。独立安装的采集器只共享暂停信号，统一的进程间请求间隔由部署环境中的任务池调度器提供。
 
 ---
 

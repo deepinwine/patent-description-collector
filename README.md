@@ -90,7 +90,7 @@ python -m patent_collector prepare --sources my_list.csv --output custom_data
 
 ### 4. 十万至百万级大规模采集（分库 / BigQuery 零流量费直拉 Parquet + DuckDB）
 
-针对 10 万 – 200 万+ 公开号清单，本仓库已内置两级哈希目录分桶（`html/ab/cd/...`、`pdf/ab/cd/...`）、`--no-save-html`、`.jsonl.gz` 流式压缩导出、`split` / `batch --chunk-size` 自动分库、多代理轮换（`--proxy-file`），以及 **不经 Cloud Storage 直接用 BigQuery API 拉取到本地 Parquet + DuckDB（0 出站流量费）**：
+针对 10 万 – 200 万+ 公开号清单，本仓库已内置两级哈希目录分桶（`html/ab/cd/...`、`pdf/ab/cd/...`）、`--no-save-html`、`.jsonl.gz` 流式压缩导出、`split` / `batch --chunk-size` 自动分库、固定代理配置（`--proxy-file`），以及 **不经 Cloud Storage 直接用 BigQuery API 拉取到本地 Parquet + DuckDB（0 出站流量费）**：
 
 ```sh
 # 安装 BigQuery + Parquet + DuckDB 可选依赖
@@ -238,8 +238,10 @@ python -m patent_collector status --workspace work-B
 
 - 正常停止：按 Ctrl+C，或在工作目录创建空文件 `STOP`。程序逐件提交事务。
 - 恢复：移走 `STOP`，重新执行相同的 `run --task B --workspace work-B` 命令。
-- 网络断开：单次请求最多重试 3 次，连续 5 件连接错误后等待；默认最多 12 轮网络暂停，超过则保留断点停止。
-- 403 / 429 / 503：暂停 30 分钟，再次受限则延长等待；第三次受限停止，不持续发送无效请求。
+- 连接失败和临时网关故障（408、500、502、504）每轮最多尝试 3 次。重试前分别等待 3 秒、6 秒，跳转和重试也受请求间隔限制。连续 5 件连接失败后暂停，默认最多 12 轮网络暂停。
+- 只跟随同站 HTTPS 专利页跳转。遇到验证页（含 HTTP 200）、跳转到验证地址、未解析的重定向、401、403、429、503 或带等待要求的错误响应，立即停止并返回退出码 2。不会切换代理或自动恢复。
+- `progress.json` 中的 `paused_access_limit` 表示访问暂停。查看 `http_status`、`access_reason` 和 `not_before`（Unix 秒）。`access-pause.json` 记录最早可重试时间，取 `--access-pause`（默认 1800 秒）和服务器 `Retry-After` 中的较长值。旧参数 `--max-access-pauses` 仅用于兼容。等待结束且确认允许访问后，可手动重跑原命令。由任务池管理时保留共享暂停标记，按任务池的单件复核流程恢复。
+- 任务有请求但整片没有一件完成时记为 `finished_empty` 并返回退出码 2。`batch` 仅在成功返回时自动导出该分片，受限或失败时保留已有导出文件和 SQLite 断点。
 - 404、无说明书、正文公开号不符：分别记录，不用摘要、权项或同族其他公报冒充。部分列表编号与 Google 的编号格式存在差异，这些记录需要另行核对编号后补抓，不能仅凭 404 判定专利不存在。
 - 本轮结束还会有限补抓连接失败项。未完成项见 `failures.csv`；`finished_with_gaps` 表示任务已遍历但仍有缺口，不等于全文齐全。
 
